@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/c2FmZQ/websocket"
+	"github.com/pires/go-proxyproto"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -709,8 +710,28 @@ func parseIPString(s string) net.IP {
 	return net.ParseIP(s)
 }
 
+// unknownClientAddr is the client address of a connection that arrived via a
+// trusted proxy which did not identify the client (no X-Forwarded-For or
+// PROXY header, or a malformed/unusable one). It never matches certificate
+// source-address restrictions.
+type unknownClientAddr struct {
+	via net.Addr
+}
+
+func (a *unknownClientAddr) Network() string { return "tcp" }
+
+func (a *unknownClientAddr) String() string {
+	if a.via == nil {
+		return "unknown"
+	}
+	return "unknown(via " + a.via.String() + ")"
+}
+
 func extractAddrIP(addr net.Addr) net.IP {
 	if addr == nil {
+		return nil
+	}
+	if _, ok := addr.(*unknownClientAddr); ok {
 		return nil
 	}
 	if tcpAddr, ok := addr.(*net.TCPAddr); ok {
@@ -745,7 +766,9 @@ func resolveClientAddr(trustedProxies []ipMatcher, req *http.Request, peerAddr n
 	}
 	xffValues := req.Header.Values("X-Forwarded-For")
 	if len(xffValues) == 0 {
-		return peerAddr
+		// A trusted proxy that does not identify the client must not
+		// let its own address stand in for the client's.
+		return &unknownClientAddr{via: peerAddr}
 	}
 	var parts []string
 	for _, hdr := range xffValues {
@@ -755,17 +778,17 @@ func resolveClientAddr(trustedProxies []ipMatcher, req *http.Request, peerAddr n
 	}
 	for i := len(parts) - 1; i >= 0; i-- {
 		if parts[i] == "" {
-			return &net.TCPAddr{}
+			return &unknownClientAddr{via: peerAddr}
 		}
 		ip := parseIPString(parts[i])
 		if ip == nil {
-			return &net.TCPAddr{}
+			return &unknownClientAddr{via: peerAddr}
 		}
 		if !isTrustedProxy(trustedProxies, ip) || i == 0 {
 			return &net.TCPAddr{IP: ip}
 		}
 	}
-	return &net.TCPAddr{}
+	return &unknownClientAddr{via: peerAddr}
 }
 
 func checkSourceAddress(sourceAddrs string, remoteAddr net.Addr) bool {
@@ -919,7 +942,25 @@ func (j *jumpHost) serveWebSocket(reqCtx context.Context, wsConn *websocket.Conn
 		_ = conn.Close()
 		conn.Wait()
 	}()
+	j.serveConn(reqCtx, conn)
+}
 
+func (j *jumpHost) serveTCP(ctx context.Context, tcpConn net.Conn) {
+	conn := newJumpTCPConn(tcpConn)
+	defer func() {
+		_ = conn.Close()
+	}()
+	j.serveConn(ctx, conn)
+}
+
+func (j *jumpHost) serveConn(ctx context.Context, conn net.Conn) {
+	// The client may stop in the middle of the handshake to ask the user
+	// about an unknown or changed host key, so give it the same grace
+	// period as OpenSSH's LoginGraceTime rather than the dial timeout.
+	handshakeTimer := time.AfterFunc(handshakeTimeout, func() {
+		_ = conn.Close()
+	})
+	remoteAddr := conn.RemoteAddr()
 	rules := j.getRules()
 	var (
 		allowedRules []permitOpenRule
@@ -942,12 +983,6 @@ func (j *jumpHost) serveWebSocket(reqCtx context.Context, wsConn *websocket.Conn
 	}
 	sshCfg.AddHostKey(j.signer)
 
-	// The client may stop in the middle of the handshake to ask the user
-	// about an unknown or changed host key, so give it the same grace
-	// period as OpenSSH's LoginGraceTime rather than the dial timeout.
-	handshakeTimer := time.AfterFunc(handshakeTimeout, func() {
-		_ = conn.Close()
-	})
 	sconn, chans, reqs, err := ssh.NewServerConn(conn, sshCfg)
 	handshakeTimer.Stop()
 	if err != nil {
@@ -990,7 +1025,7 @@ func (j *jumpHost) serveWebSocket(reqCtx context.Context, wsConn *websocket.Conn
 		go func(nc ssh.NewChannel) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			j.handleDirectTCPIP(reqCtx, sconn, nc, allowedRules, authID)
+			j.handleDirectTCPIP(ctx, sconn, nc, allowedRules, authID)
 		}(newChan)
 	}
 }
@@ -1087,8 +1122,8 @@ func (j *jumpHost) handleDirectTCPIP(ctx context.Context, sconn ssh.Conn, newCha
 		defer closeBoth()
 		// ch.Write blocks on SSH window flow control while the client
 		// catches up, which is normal back-pressure and not a stalled
-		// peer. Writes to the underlying websocket are bounded by the
-		// write deadline in jumpWSConn.Write.
+		// peer. Writes to the underlying connection are bounded by the
+		// write deadline in jumpWSConn.Write / jumpTCPConn.Write.
 		_, _ = io.Copy(ch, tcpConn)
 	}()
 
@@ -1206,6 +1241,51 @@ func (c *jumpWSConn) SetWriteDeadline(t time.Time) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	return c.ws.SetWriteDeadline(t)
+}
+
+type jumpTCPConn struct {
+	net.Conn
+	writeMu sync.Mutex
+}
+
+func newJumpTCPConn(c net.Conn) *jumpTCPConn {
+	return &jumpTCPConn{Conn: c}
+}
+
+// RemoteAddr returns the client address used for logging and certificate
+// source-address checks. For connections from trusted proxies, only the
+// source address of a PROXY header is used. When a trusted proxy sends no
+// header, a LOCAL/UNKNOWN header, or a header without a source address, the
+// client address is unknown and never matches source-address, rather than
+// falling back to the proxy's own address.
+func (c *jumpTCPConn) RemoteAddr() net.Addr {
+	if pConn, ok := c.Conn.(*proxyproto.Conn); ok {
+		hdr := pConn.ProxyHeader()
+		if hdr == nil || hdr.Command.IsLocal() || hdr.SourceAddr == nil {
+			return &unknownClientAddr{via: pConn.Raw().RemoteAddr()}
+		}
+		return hdr.SourceAddr
+	}
+	return c.Conn.RemoteAddr()
+}
+
+func (c *jumpTCPConn) Write(b []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(writeWait))
+	return c.Conn.Write(b)
+}
+
+func (c *jumpTCPConn) SetDeadline(t time.Time) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *jumpTCPConn) SetWriteDeadline(t time.Time) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
 }
 
 func (s *Server) handleJumpWebSocket(w http.ResponseWriter, req *http.Request) {

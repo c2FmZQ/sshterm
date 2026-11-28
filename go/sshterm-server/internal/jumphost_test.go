@@ -50,6 +50,7 @@ import (
 	"time"
 
 	"github.com/c2FmZQ/websocket"
+	"github.com/pires/go-proxyproto"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/c2FmZQ/sshterm/config"
@@ -163,9 +164,12 @@ func TestJumpHostConfigAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. --host-key without --authorized-keys fails.
+	// 1. --host-key and --jump-addr without --authorized-keys fail.
 	if _, err := New(Options{HostKeyFile: "some-key"}); err == nil {
 		t.Error("expected error when HostKeyFile is set without AuthorizedKeysFile")
+	}
+	if _, err := New(Options{JumpAddr: "127.0.0.1:0"}); err == nil {
+		t.Error("expected error when JumpAddr is set without AuthorizedKeysFile")
 	}
 
 	// 2. Endpoint named "jump" conflicts when --authorized-keys is set.
@@ -1036,6 +1040,11 @@ func TestJumpHostTrustedProxiesXForwardedFor(t *testing.T) {
 	if err := dialWithXFF(wsTrusted, pubTrusted, mintSourceCert("127.0.0.0/8"), "invalid-ip"); err == nil {
 		t.Error("expected malformed XFF to fail closed")
 	}
+
+	// Missing XFF from a trusted proxy fails closed and does NOT fall back to proxy's 127.0.0.1.
+	if err := dialWithXFF(wsTrusted, pubTrusted, mintSourceCert("127.0.0.0/8")); err == nil {
+		t.Error("expected missing XFF from trusted proxy to fail closed")
+	}
 }
 
 // webAuthnTestSigner is a Signer for an sk-ecdsa-sha2-nistp256@openssh.com
@@ -1288,5 +1297,556 @@ func TestJumpHostRoutingLogs(t *testing.T) {
 		if !strings.Contains(logs, want) {
 			t.Errorf("logs missing %q\nfull logs:\n%s", want, logs)
 		}
+	}
+}
+
+func dialJumpTCPClient(t *testing.T, tcpAddr string, user string, hostKey ssh.PublicKey, authMethods ...ssh.AuthMethod) (*ssh.Client, error) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", tcpAddr, 5*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("tcp dial: %w", err)
+	}
+	clientCfg := &ssh.ClientConfig{
+		User:            user,
+		Auth:            authMethods,
+		HostKeyCallback: ssh.FixedHostKey(hostKey),
+		Timeout:         5 * time.Second,
+	}
+	c, chans, reqs, err := ssh.NewClientConn(conn, tcpAddr, clientCfg)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+func TestJumpHostTCPAndWebSocket(t *testing.T) {
+	allowedKeyPub, allowedKeySigner, allowedKeyLine := generateTestSSHKey(t)
+	_, noPermitKeySigner, noPermitKeyLine := generateTestSSHKey(t)
+	_, unknownKeySigner, _ := generateTestSSHKey(t)
+	_, caSigner, caKeyLine := generateTestSSHKey(t)
+
+	targetAddr, targetHostPub := startMockTargetSSHServer(t, "targetuser", allowedKeyPub)
+
+	akContent := fmt.Sprintf(`
+permitopen="internal.example.com:22",permitopen="127.0.0.0/8:2222" %s allowed-key
+%s no-permitopen-key
+cert-authority,principals="alice@example.com",permitopen="app.dev.internal:22" %s corp-ca
+`, allowedKeyLine, noPermitKeyLine, caKeyLine)
+
+	akFile := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(akFile, []byte(akContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := New(Options{
+		Addr:               "127.0.0.1:0",
+		JumpAddr:           "127.0.0.1:0",
+		AuthorizedKeysFile: akFile,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			switch address {
+			case "internal.example.com:22", "app.dev.internal:22", "127.0.0.1:2222":
+				var d net.Dialer
+				return d.DialContext(ctx, "tcp", targetAddr)
+			default:
+				return nil, fmt.Errorf("unexpected dial to %q", address)
+			}
+		},
+		Logger: log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	srv.jumpHost.lookupIP = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		if host == "resolved.example.com" {
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		}
+		return nil, fmt.Errorf("unknown host %q", host)
+	}
+
+	if srv.JumpAddr() != nil {
+		t.Fatal("expected JumpAddr() to be nil before Run")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Run(ctx)
+	}()
+
+	httpAddr := waitServerAddr(t, srv, cancel)
+	var jumpAddr net.Addr
+	for range 100 {
+		if jumpAddr = srv.JumpAddr(); jumpAddr != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if jumpAddr == nil {
+		cancel()
+		t.Fatal("TCP jump host did not start listening in time")
+	}
+
+	jumpHostPub := srv.jumpHost.signer.PublicKey()
+	tcpJumpAddr := jumpAddr.String()
+	wsJumpURL := "ws://" + httpAddr.String() + "/_ws/" + DefaultJumpEndpointName
+
+	// 1. Unknown key and key without permitopen are rejected over TCP.
+	if c, err := dialJumpTCPClient(t, tcpJumpAddr, "anyuser", jumpHostPub, ssh.PublicKeys(unknownKeySigner)); err == nil {
+		c.Close()
+		t.Fatal("expected unknown key to be rejected over TCP")
+	}
+	if c, err := dialJumpTCPClient(t, tcpJumpAddr, "anyuser", jumpHostPub, ssh.PublicKeys(noPermitKeySigner)); err == nil {
+		c.Close()
+		t.Fatal("expected key without permitopen to be rejected over TCP")
+	}
+
+	// 2. Allowed key works over TCP, and WebSocket continues to work at the same time.
+	tcpJumpClient, err := dialJumpTCPClient(t, tcpJumpAddr, "alice", jumpHostPub, ssh.PublicKeys(allowedKeySigner))
+	if err != nil {
+		t.Fatalf("dialJumpTCPClient: %v", err)
+	}
+	defer tcpJumpClient.Close()
+
+	ok, _, err := tcpJumpClient.SendRequest("keepalive@openssh.com", true, nil)
+	if err != nil || !ok {
+		t.Errorf("TCP keepalive request: ok=%v err=%v, want true, nil", ok, err)
+	}
+	if sess, err := tcpJumpClient.NewSession(); err == nil {
+		sess.Close()
+		t.Fatal("expected NewSession on TCP jump host to be rejected")
+	}
+	for _, badDest := range []string{"forbidden.example.com:22", "internal.example.com:2222"} {
+		if c, err := tcpJumpClient.Dial("tcp", badDest); err == nil {
+			c.Close()
+			t.Errorf("expected TCP Dial(%q) to be rejected", badDest)
+		}
+	}
+
+	for _, goodDest := range []string{"internal.example.com:22", "127.0.0.1:2222", "resolved.example.com:2222"} {
+		tunConn, err := tcpJumpClient.Dial("tcp", goodDest)
+		if err != nil {
+			t.Fatalf("tcpJumpClient.Dial(%q): %v", goodDest, err)
+		}
+		tc, tchans, treqs, err := ssh.NewClientConn(tunConn, goodDest, &ssh.ClientConfig{
+			User:            "targetuser",
+			Auth:            []ssh.AuthMethod{ssh.PublicKeys(allowedKeySigner)},
+			HostKeyCallback: ssh.FixedHostKey(targetHostPub),
+		})
+		if err != nil {
+			tunConn.Close()
+			t.Fatalf("NewClientConn over TCP tunnel (%q): %v", goodDest, err)
+		}
+		targetClient := ssh.NewClient(tc, tchans, treqs)
+		sess, err := targetClient.NewSession()
+		if err != nil {
+			targetClient.Close()
+			t.Fatalf("targetClient.NewSession: %v", err)
+		}
+		out, err := sess.CombinedOutput("via-tcp")
+		sess.Close()
+		targetClient.Close()
+		if err != nil {
+			t.Fatalf("CombinedOutput: %v", err)
+		}
+		if string(out) != "target-exec:via-tcp" {
+			t.Errorf("output = %q, want %q", out, "target-exec:via-tcp")
+		}
+	}
+
+	// Verify WebSocket jump host works simultaneously on the same Server.
+	wsJumpClient, err := dialJumpSSHClient(t, wsJumpURL, "alice", jumpHostPub, ssh.PublicKeys(allowedKeySigner))
+	if err != nil {
+		t.Fatalf("dialJumpSSHClient: %v", err)
+	}
+	if tunConn, err := wsJumpClient.Dial("tcp", "internal.example.com:22"); err != nil {
+		wsJumpClient.Close()
+		t.Fatalf("wsJumpClient.Dial: %v", err)
+	} else {
+		tunConn.Close()
+	}
+	wsJumpClient.Close()
+
+	// 3. Certificate auth with source-address check over TCP.
+	mintCert := func(sourceAddr string) ssh.Signer {
+		uPub, uSigner, _ := generateTestSSHKey(t)
+		now := uint64(time.Now().Unix())
+		var critOpts map[string]string
+		if sourceAddr != "" {
+			critOpts = map[string]string{"source-address": sourceAddr}
+		}
+		cert := &ssh.Certificate{
+			Key:             uPub,
+			CertType:        ssh.UserCert,
+			KeyId:           "alice@example.com",
+			ValidPrincipals: []string{"alice@example.com"},
+			ValidAfter:      now - 60,
+			ValidBefore:     now + 600,
+			Permissions: ssh.Permissions{
+				CriticalOptions: critOpts,
+				Extensions:      map[string]string{"permit-port-forwarding": ""},
+			},
+		}
+		if err := cert.SignCert(rand.Reader, caSigner); err != nil {
+			t.Fatal(err)
+		}
+		cs, err := ssh.NewCertSigner(cert, uSigner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cs
+	}
+
+	if c, err := dialJumpTCPClient(t, tcpJumpAddr, "root", jumpHostPub, ssh.PublicKeys(mintCert("192.0.2.0/24"))); err == nil {
+		c.Close()
+		t.Fatal("expected cert with non-matching source-address to fail over TCP")
+	}
+	certClient, err := dialJumpTCPClient(t, tcpJumpAddr, "root", jumpHostPub, ssh.PublicKeys(mintCert("127.0.0.0/8")))
+	if err != nil {
+		t.Fatalf("expected cert with matching source-address to succeed over TCP: %v", err)
+	}
+	if ch, err := certClient.Dial("tcp", "app.dev.internal:22"); err != nil {
+		t.Errorf("certClient.Dial(app.dev.internal:22): %v", err)
+	} else {
+		ch.Close()
+	}
+	// Keep certClient open across cancel() to verify shutdown closes active TCP connections cleanly.
+
+	// 4. Reloading authorized_keys takes effect for new TCP connections.
+	if err := os.WriteFile(akFile, []byte(`permitopen="internal.example.com:22" `+noPermitKeyLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := dialJumpTCPClient(t, tcpJumpAddr, "alice", jumpHostPub, ssh.PublicKeys(allowedKeySigner)); err == nil {
+		c.Close()
+		t.Fatal("expected revoked key to fail over TCP after authorized_keys reload")
+	}
+	if c, err := dialJumpTCPClient(t, tcpJumpAddr, "bob", jumpHostPub, ssh.PublicKeys(noPermitKeySigner)); err != nil {
+		t.Fatalf("expected newly authorized key to succeed over TCP after reload: %v", err)
+	} else {
+		c.Close()
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("srv.Run returned error after cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("srv.Run did not shut down promptly with active TCP jump connection")
+	}
+	certClient.Close()
+}
+
+func TestJumpHostTCPBindFailureClosesHTTPListener(t *testing.T) {
+	_, _, pubKeyLine := generateTestSSHKey(t)
+	akFile := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(akFile, []byte(`permitopen="*:22" `+pubKeyLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Occupy a TCP port so JumpAddr fails to bind.
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+
+	srv, err := New(Options{
+		Addr:               "127.0.0.1:0",
+		JumpAddr:           occupied.Addr().String(),
+		AuthorizedKeysFile: akFile,
+		Logger:             log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := srv.Run(context.Background()); err == nil {
+		t.Fatal("expected Run to fail when JumpAddr is already in use")
+	}
+	if srv.Addr() != nil {
+		t.Errorf("expected Addr() to be nil when JumpAddr bind fails, got %v", srv.Addr())
+	}
+	if srv.JumpAddr() != nil {
+		t.Errorf("expected JumpAddr() to be nil when JumpAddr bind fails, got %v", srv.JumpAddr())
+	}
+}
+
+func TestJumpHostTCPProxyProtocol(t *testing.T) {
+	allowedPub, allowedSigner, _ := generateTestSSHKey(t)
+	_, caSigner, caKeyLine := generateTestSSHKey(t)
+	targetAddr, targetHostPub := startMockTargetSSHServer(t, "targetuser", allowedPub)
+
+	akFile := filepath.Join(t.TempDir(), "authorized_keys")
+	akContent := fmt.Sprintf("cert-authority,principals=\"alice@example.com\",permitopen=\"host.example.com:22\" %s corp-ca\n", caKeyLine)
+	if err := os.WriteFile(akFile, []byte(akContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := uint64(time.Now().Unix())
+	mintSourceCert := func(sourceAddr string) ssh.Signer {
+		t.Helper()
+		uPub, uSigner, _ := generateTestSSHKey(t)
+		var critOpts map[string]string
+		if sourceAddr != "" {
+			critOpts = map[string]string{"source-address": sourceAddr}
+		}
+		cert := &ssh.Certificate{
+			Key:             uPub,
+			CertType:        ssh.UserCert,
+			KeyId:           "alice@example.com",
+			ValidPrincipals: []string{"alice@example.com"},
+			ValidAfter:      now - 60,
+			ValidBefore:     now + 600,
+			Permissions: ssh.Permissions{
+				CriticalOptions: critOpts,
+				Extensions:      map[string]string{"permit-port-forwarding": ""},
+			},
+		}
+		if err := cert.SignCert(rand.Reader, caSigner); err != nil {
+			t.Fatal(err)
+		}
+		cs, err := ssh.NewCertSigner(cert, uSigner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cs
+	}
+
+	dialWithRawHeader := func(tcpAddr string, rawHeader []byte, hostKey ssh.PublicKey, signer ssh.Signer) (*ssh.Client, error) {
+		conn, err := net.DialTimeout("tcp", tcpAddr, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if len(rawHeader) > 0 {
+			if _, err := conn.Write(rawHeader); err != nil {
+				conn.Close()
+				return nil, err
+			}
+		}
+		c, chans, reqs, err := ssh.NewClientConn(conn, tcpAddr, &ssh.ClientConfig{
+			User:            "user",
+			Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+			HostKeyCallback: ssh.FixedHostKey(hostKey),
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return ssh.NewClient(c, chans, reqs), nil
+	}
+
+	startServer := func(trustedProxies []string, logWriter io.Writer) (*Server, string, context.CancelFunc) {
+		t.Helper()
+		logger := log.New(io.Discard, "", 0)
+		if logWriter != nil {
+			logger = log.New(logWriter, "", 0)
+		}
+		srv, err := New(Options{
+			Addr:               "127.0.0.1:0",
+			JumpAddr:           "127.0.0.1:0",
+			AuthorizedKeysFile: akFile,
+			TrustedProxies:     trustedProxies,
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				if address == "host.example.com:22" {
+					return (&net.Dialer{}).DialContext(ctx, "tcp", targetAddr)
+				}
+				return nil, fmt.Errorf("unexpected dial to %q", address)
+			},
+			Logger: logger,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- srv.Run(ctx) }()
+		waitServerAddr(t, srv, cancel)
+		var jumpAddr net.Addr
+		for range 100 {
+			if jumpAddr = srv.JumpAddr(); jumpAddr != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if jumpAddr == nil {
+			cancel()
+			t.Fatal("TCP jump host did not start listening")
+		}
+		t.Cleanup(func() {
+			cancel()
+			if err := <-errCh; err != nil {
+				t.Errorf("srv.Run: %v", err)
+			}
+		})
+		return srv, jumpAddr.String(), cancel
+	}
+
+	makeV1Header := func(srcIP string, srcPort int) []byte {
+		hdr := proxyproto.HeaderProxyFromAddrs(1, &net.TCPAddr{IP: net.ParseIP(srcIP), Port: srcPort}, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2222})
+		b, err := hdr.Format()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	makeV2Header := func(srcIP string, srcPort int) []byte {
+		hdr := proxyproto.HeaderProxyFromAddrs(2, &net.TCPAddr{IP: net.ParseIP(srcIP), Port: srcPort}, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2222})
+		b, err := hdr.Format()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	// 1. Without TrustedProxies: direct SSH succeeds, PROXY v1/v2 headers are not trusted.
+	srvNoTrust, addrNoTrust, _ := startServer(nil, nil)
+	pubNoTrust := srvNoTrust.jumpHost.signer.PublicKey()
+
+	if c, err := dialWithRawHeader(addrNoTrust, nil, pubNoTrust, mintSourceCert("127.0.0.0/8")); err != nil {
+		t.Errorf("direct SSH without TrustedProxies failed: %v", err)
+	} else {
+		c.Close()
+	}
+	for name, hdrBytes := range map[string][]byte{
+		"v1": makeV1Header("203.0.113.5", 54321),
+		"v2": makeV2Header("203.0.113.5", 54321),
+	} {
+		if c, err := dialWithRawHeader(addrNoTrust, hdrBytes, pubNoTrust, mintSourceCert("203.0.113.0/24")); err == nil {
+			c.Close()
+			t.Errorf("expected PROXY %s header without TrustedProxies not to spoof source-address", name)
+		}
+	}
+	// PROXY v1 is not parsed as PROXY protocol; SSH skips pre-version lines and uses the real peer address.
+	if c, err := dialWithRawHeader(addrNoTrust, makeV1Header("203.0.113.5", 54321), pubNoTrust, mintSourceCert("127.0.0.0/8")); err != nil {
+		t.Errorf("expected PROXY v1 header without TrustedProxies to be ignored and use peer address: %v", err)
+	} else {
+		c.Close()
+	}
+
+	// 2. With TrustedProxies not matching 127.0.0.1: direct SSH succeeds, PROXY v1/v2 headers are not trusted.
+	srvOtherTrust, addrOtherTrust, _ := startServer([]string{"10.10.0.0/16"}, nil)
+	pubOtherTrust := srvOtherTrust.jumpHost.signer.PublicKey()
+
+	if c, err := dialWithRawHeader(addrOtherTrust, nil, pubOtherTrust, mintSourceCert("127.0.0.0/8")); err != nil {
+		t.Errorf("direct SSH from untrusted peer failed: %v", err)
+	} else {
+		c.Close()
+	}
+	for name, hdrBytes := range map[string][]byte{
+		"v1": makeV1Header("203.0.113.5", 54321),
+		"v2": makeV2Header("203.0.113.5", 54321),
+	} {
+		if c, err := dialWithRawHeader(addrOtherTrust, hdrBytes, pubOtherTrust, mintSourceCert("203.0.113.0/24")); err == nil {
+			c.Close()
+			t.Errorf("expected PROXY %s header from untrusted peer not to spoof source-address", name)
+		}
+	}
+
+	// 3. With TrustedProxies matching 127.0.0.1: both direct SSH and PROXY v1/v2 succeed,
+	// and PROXY header client IP is used for logging and source-address validation.
+	var (
+		logMu  sync.Mutex
+		logBuf bytes.Buffer
+	)
+	srvTrusted, addrTrusted, _ := startServer([]string{"127.0.0.1/32"}, writerFunc(func(p []byte) (int, error) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return logBuf.Write(p)
+	}))
+	pubTrusted := srvTrusted.jumpHost.signer.PublicKey()
+
+	// 3a. Direct connection from trusted IP without PROXY header still works (optional PROXY protocol),
+	// but the client address is unknown, so source-address never matches (not even the proxy's own IP).
+	if c, err := dialWithRawHeader(addrTrusted, nil, pubTrusted, mintSourceCert("")); err != nil {
+		t.Errorf("direct SSH without PROXY header from trusted peer failed: %v", err)
+	} else {
+		c.Close()
+	}
+	if c, err := dialWithRawHeader(addrTrusted, nil, pubTrusted, mintSourceCert("127.0.0.0/8")); err == nil {
+		c.Close()
+		t.Error("expected missing PROXY header from trusted proxy not to match proxy's own 127.0.0.0/8")
+	}
+
+	// 3b. PROXY v1 header from trusted proxy.
+	v1Hdr := makeV1Header("203.0.113.5", 54321)
+	if c, err := dialWithRawHeader(addrTrusted, v1Hdr, pubTrusted, mintSourceCert("127.0.0.0/8")); err == nil {
+		c.Close()
+		t.Error("expected PROXY v1 client 203.0.113.5 not to match proxy's own 127.0.0.0/8")
+	}
+	if c, err := dialWithRawHeader(addrTrusted, v1Hdr, pubTrusted, mintSourceCert("203.0.113.0/24")); err != nil {
+		t.Errorf("expected PROXY v1 client 203.0.113.5 to match 203.0.113.0/24: %v", err)
+	} else {
+		c.Close()
+	}
+
+	// 3c. PROXY v2 header from trusted proxy with end-to-end SSH tunnel.
+	v2Hdr := makeV2Header("198.51.100.42", 44444)
+	if c, err := dialWithRawHeader(addrTrusted, v2Hdr, pubTrusted, mintSourceCert("127.0.0.0/8")); err == nil {
+		c.Close()
+		t.Error("expected PROXY v2 client 198.51.100.42 not to match proxy's own 127.0.0.0/8")
+	}
+	v2Client, err := dialWithRawHeader(addrTrusted, v2Hdr, pubTrusted, mintSourceCert("198.51.100.0/24"))
+	if err != nil {
+		t.Fatalf("expected PROXY v2 client 198.51.100.42 to match 198.51.100.0/24: %v", err)
+	}
+	tunConn, err := v2Client.Dial("tcp", "host.example.com:22")
+	if err != nil {
+		v2Client.Close()
+		t.Fatalf("v2Client.Dial: %v", err)
+	}
+	tc, tchans, treqs, err := ssh.NewClientConn(tunConn, "host.example.com:22", &ssh.ClientConfig{
+		User:            "targetuser",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(allowedSigner)},
+		HostKeyCallback: ssh.FixedHostKey(targetHostPub),
+	})
+	if err != nil {
+		tunConn.Close()
+		v2Client.Close()
+		t.Fatalf("NewClientConn over PROXY v2 tunnel: %v", err)
+	}
+	targetClient := ssh.NewClient(tc, tchans, treqs)
+	sess, err := targetClient.NewSession()
+	if err != nil {
+		targetClient.Close()
+		v2Client.Close()
+		t.Fatalf("targetClient.NewSession: %v", err)
+	}
+	out, err := sess.CombinedOutput("proxyproto")
+	sess.Close()
+	targetClient.Close()
+	v2Client.Close()
+	if err != nil {
+		t.Fatalf("CombinedOutput: %v", err)
+	}
+	if string(out) != "target-exec:proxyproto" {
+		t.Errorf("output = %q, want %q", out, "target-exec:proxyproto")
+	}
+
+	// 3d. PROXY UNKNOWN from trusted proxy fails closed for source-address checks.
+	if c, err := dialWithRawHeader(addrTrusted, []byte("PROXY UNKNOWN\r\n"), pubTrusted, mintSourceCert("127.0.0.0/8")); err == nil {
+		c.Close()
+		t.Error("expected PROXY UNKNOWN not to match proxy's own 127.0.0.0/8")
+	}
+
+	// 3e. Malformed PROXY header from trusted proxy fails handshake.
+	if c, err := dialWithRawHeader(addrTrusted, []byte("PROXY TCP4 bad-ip 127.0.0.1 1234 2222\r\n"), pubTrusted, mintSourceCert("203.0.113.0/24")); err == nil {
+		c.Close()
+		t.Error("expected malformed PROXY header to fail")
+	}
+
+	logMu.Lock()
+	logs := logBuf.String()
+	logMu.Unlock()
+	if !strings.Contains(logs, "client=203.0.113.5:54321") {
+		t.Errorf("expected logs to contain client=203.0.113.5:54321, got:\n%s", logs)
+	}
+	if !strings.Contains(logs, "client=198.51.100.42:44444") {
+		t.Errorf("expected logs to contain client=198.51.100.42:44444, got:\n%s", logs)
+	}
+	if !strings.Contains(logs, "client=unknown(via 127.0.0.1:") {
+		t.Errorf("expected logs to contain client=unknown(via 127.0.0.1:...), got:\n%s", logs)
 	}
 }

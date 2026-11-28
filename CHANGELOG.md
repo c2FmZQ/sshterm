@@ -2,9 +2,19 @@
 
 ## next
 
+### :star2: New features
+
+* Add `--jump-addr` to `sshterm-server` to expose the built-in SSH jump host over a TCP port in addition to the WebSocket endpoint, with optional HAProxy PROXY protocol (v1/v2) support trusted only from `--trusted-proxies`.
+
+### :lock: Security fixes
+
+* When a connection arrives from a `--trusted-proxies` peer without an `X-Forwarded-For` header, certificate `source-address` checks now fail closed instead of matching against the proxy's own address.
+
 ### :wrench: Misc
 
 * Log non-jump WebSocket proxy connections (client address, endpoint, target address, connection open/close, and dial/upgrade failures) in `sshterm-server`, including `--trusted-proxies` `X-Forwarded-For` resolution.
+* Update go dependencies:
+  * added github.com/pires/go-proxyproto v0.16.0
 
 ## v0.13.1
 
