@@ -88,6 +88,7 @@ func main() {
 		tlsKey         = flag.String("tls-key", "", "Path to a TLS private key file (requires --tls-cert).")
 		authorizedKeys = flag.String("authorized-keys", "", "Path to an authorized_keys file to enable the built-in jump host.")
 		hostKey        = flag.String("host-key", "", "Optional path to a private key file for the built-in jump host (generated dynamically if unset).")
+		jumpAddr       = flag.String("jump-addr", "", "Optional TCP address to also expose the built-in jump host directly over TCP (requires --authorized-keys).")
 		versionFlag    = flag.Bool("v", false, "Show the version.")
 		endpoints      endpointFlags
 		trustedProxies stringListFlag
@@ -110,6 +111,7 @@ func main() {
 		TLSKeyFile:         *tlsKey,
 		AuthorizedKeysFile: *authorizedKeys,
 		HostKeyFile:        *hostKey,
+		JumpAddr:           *jumpAddr,
 		TrustedProxies:     trustedProxies,
 		Endpoints:          endpoints,
 	})

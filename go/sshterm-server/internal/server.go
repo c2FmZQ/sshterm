@@ -47,6 +47,7 @@ import (
 	"time"
 
 	"github.com/c2FmZQ/websocket"
+	"github.com/pires/go-proxyproto"
 
 	"github.com/c2FmZQ/sshterm/config"
 )
@@ -167,6 +168,7 @@ type Options struct {
 	TLSKeyFile         string
 	AuthorizedKeysFile string
 	HostKeyFile        string
+	JumpAddr           string
 	TrustedProxies     []string
 	Endpoints          []Endpoint
 	FS                 fs.FS
@@ -187,8 +189,13 @@ type Server struct {
 	mux            *http.ServeMux
 	logger         *log.Logger
 
-	mu       sync.Mutex
-	listener net.Listener
+	// listenJump opens the TCP jump host listener. It is net.Listen except
+	// in tests.
+	listenJump func(network, address string) (net.Listener, error)
+
+	mu           sync.Mutex
+	listener     net.Listener
+	jumpListener net.Listener
 }
 
 // New creates and initializes a new Server.
@@ -198,6 +205,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.HostKeyFile != "" && opts.AuthorizedKeysFile == "" {
 		return nil, errors.New("--host-key requires --authorized-keys")
+	}
+	if opts.JumpAddr != "" && opts.AuthorizedKeysFile == "" {
+		return nil, errors.New("--jump-addr requires --authorized-keys")
 	}
 	for _, ep := range opts.Endpoints {
 		if !isValidEndpointName(ep.Name) {
@@ -261,8 +271,9 @@ func New(opts Options) (*Server, error) {
 			ReadBufferSize:   8192,
 			WriteBufferSize:  8192,
 		},
-		mux:    http.NewServeMux(),
-		logger: logger,
+		mux:        http.NewServeMux(),
+		logger:     logger,
+		listenJump: net.Listen,
 	}
 
 	cfgBytes, err := s.renderConfigJSON(DefaultJumpEndpointName)
@@ -648,8 +659,19 @@ func (s *Server) Addr() net.Addr {
 	return s.listener.Addr()
 }
 
-// Run starts the HTTP/HTTPS server and blocks until ctx is canceled or an
-// unrecoverable server error occurs.
+// JumpAddr returns the network address the TCP jump host is listening on, or
+// nil if it is not enabled or has not started listening yet.
+func (s *Server) JumpAddr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jumpListener == nil {
+		return nil
+	}
+	return s.jumpListener.Addr()
+}
+
+// Run starts the HTTP/HTTPS server (and optional TCP jump host listener) and
+// blocks until ctx is canceled or an unrecoverable server error occurs.
 func (s *Server) Run(ctx context.Context) error {
 	addr := s.opts.Addr
 	if addr == "" {
@@ -659,8 +681,17 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var jl net.Listener
+	if s.opts.JumpAddr != "" {
+		jl, err = s.listenJump("tcp", s.opts.JumpAddr)
+		if err != nil {
+			_ = l.Close()
+			return err
+		}
+	}
 	s.mu.Lock()
 	s.listener = l
+	s.jumpListener = jl
 	s.mu.Unlock()
 
 	httpServer := &http.Server{
@@ -676,40 +707,161 @@ func (s *Server) Run(ctx context.Context) error {
 		},
 	}
 
-	errCh := make(chan error, 1)
+	httpErrCh := make(chan error, 1)
 	go func() {
 		if s.opts.TLSCertFile != "" && s.opts.TLSKeyFile != "" {
 			httpServer.TLSConfig = &tls.Config{
 				MinVersion: tls.VersionTLS12,
 			}
 			s.logger.Printf("HTTPS server listening on https://%s", l.Addr())
-			errCh <- httpServer.ServeTLS(l, s.opts.TLSCertFile, s.opts.TLSKeyFile)
+			httpErrCh <- httpServer.ServeTLS(l, s.opts.TLSCertFile, s.opts.TLSKeyFile)
 		} else {
 			protocols := &http.Protocols{}
 			protocols.SetHTTP1(true)
 			protocols.SetUnencryptedHTTP2(true)
 			httpServer.Protocols = protocols
 			s.logger.Printf("HTTP server listening on http://%s (HTTP/1.1 + h2c)", l.Addr())
-			errCh <- httpServer.Serve(l)
+			httpErrCh <- httpServer.Serve(l)
 		}
 	}()
 
-	select {
-	case <-ctx.Done():
+	jumpCtx, cancelJump := context.WithCancel(ctx)
+	defer cancelJump()
+
+	var jumpErrCh chan error
+	if jl != nil {
+		jumpErrCh = make(chan error, 1)
+		go func() {
+			jumpErrCh <- s.serveJumpTCP(jumpCtx, jl)
+		}()
+	}
+
+	shutdownHTTP := func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			_ = httpServer.Close()
 		}
-		err := <-errCh
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
 	}
+
+	var httpErr, jumpErr error
+	select {
+	case <-ctx.Done():
+		cancelJump()
+		if jl != nil {
+			_ = jl.Close()
+		}
+		shutdownHTTP()
+		httpErr = <-httpErrCh
+		if jl != nil {
+			jumpErr = <-jumpErrCh
+		}
+	case httpErr = <-httpErrCh:
+		cancelJump()
+		if jl != nil {
+			_ = jl.Close()
+			jumpErr = <-jumpErrCh
+		}
+	case jumpErr = <-jumpErrCh:
+		cancelJump()
+		shutdownHTTP()
+		httpErr = <-httpErrCh
+	}
+
+	if errors.Is(httpErr, http.ErrServerClosed) {
+		httpErr = nil
+	}
+	if errors.Is(jumpErr, net.ErrClosed) {
+		jumpErr = nil
+	}
+	return errors.Join(httpErr, jumpErr)
+}
+
+func (s *Server) serveJumpTCP(ctx context.Context, jl net.Listener) error {
+	s.logger.Printf("Jump host SSH server listening on tcp://%s", jl.Addr())
+	var (
+		mu    sync.Mutex
+		conns = make(map[net.Conn]struct{})
+		wg    sync.WaitGroup
+	)
+	closeAll := func() {
+		_ = jl.Close()
+		mu.Lock()
+		for c := range conns {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	}
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			closeAll()
+		case <-done:
+		}
+	}()
+
+	var tempDelay time.Duration
+	for {
+		c, err := jl.Accept()
+		if err != nil {
+			if ctx.Err() == nil && isTemporaryAcceptError(err) {
+				// Like net/http.Server.Serve: back off and retry on
+				// transient errors such as EMFILE instead of taking
+				// the whole server down.
+				if tempDelay == 0 {
+					tempDelay = 5 * time.Millisecond
+				} else {
+					tempDelay = min(2*tempDelay, time.Second)
+				}
+				s.logger.Printf("jump host accept error: %v; retrying in %v", err, tempDelay)
+				t := time.NewTimer(tempDelay)
+				select {
+				case <-t.C:
+				case <-ctx.Done():
+					t.Stop()
+				}
+				continue
+			}
+			closeAll()
+			wg.Wait()
+			return err
+		}
+		tempDelay = 0
+		trusted := isTrustedProxy(s.trustedProxies, extractAddrIP(c.RemoteAddr()))
+		if trusted {
+			c = proxyproto.NewConn(
+				c,
+				proxyproto.WithPolicy(proxyproto.USE),
+				proxyproto.SetReadHeaderTimeout(dialTimeout),
+			)
+		}
+		mu.Lock()
+		conns[c] = struct{}{}
+		mu.Unlock()
+
+		wg.Add(1)
+		go func(conn net.Conn) {
+			defer wg.Done()
+			defer func() {
+				mu.Lock()
+				delete(conns, conn)
+				mu.Unlock()
+				_ = conn.Close()
+			}()
+			s.jumpHost.serveTCP(ctx, conn)
+		}(c)
+	}
+}
+
+// isTemporaryAcceptError reports whether an Accept error is transient (e.g.
+// EMFILE, ENFILE, ECONNABORTED) and the listener should keep accepting.
+func isTemporaryAcceptError(err error) bool {
+	if errors.Is(err, net.ErrClosed) {
+		return false
+	}
+	var te interface{ Temporary() bool }
+	return errors.As(err, &te) && te.Temporary()
 }
