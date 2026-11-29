@@ -169,11 +169,16 @@ type Options struct {
 	AuthorizedKeysFile string
 	HostKeyFile        string
 	JumpAddr           string
-	TrustedProxies     []string
-	Endpoints          []Endpoint
-	FS                 fs.FS
-	DialContext        func(ctx context.Context, network, address string) (net.Conn, error)
-	Logger             *log.Logger
+	// JumpProxyProtocol lists the IP addresses or CIDRs of the proxies in
+	// front of JumpAddr. When set, every TCP jump host connection must come
+	// from one of them and start with a PROXY protocol (v1/v2) header; all
+	// other connections are rejected. Entries may be comma-separated.
+	JumpProxyProtocol []string
+	TrustedProxies    []string
+	Endpoints         []Endpoint
+	FS                fs.FS
+	DialContext       func(ctx context.Context, network, address string) (net.Conn, error)
+	Logger            *log.Logger
 }
 
 // Server serves the sshterm web application and proxies WebSocket connections
@@ -192,6 +197,8 @@ type Server struct {
 	// listenJump opens the TCP jump host listener. It is net.Listen except
 	// in tests.
 	listenJump func(network, address string) (net.Listener, error)
+	// jumpProxyPolicy is set when --jump-proxy-protocol is used.
+	jumpProxyPolicy proxyproto.ConnPolicyFunc
 
 	mu           sync.Mutex
 	listener     net.Listener
@@ -208,6 +215,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.JumpAddr != "" && opts.AuthorizedKeysFile == "" {
 		return nil, errors.New("--jump-addr requires --authorized-keys")
+	}
+	if len(opts.JumpProxyProtocol) > 0 && opts.JumpAddr == "" {
+		return nil, errors.New("--jump-proxy-protocol requires --jump-addr")
 	}
 	for _, ep := range opts.Endpoints {
 		if !isValidEndpointName(ep.Name) {
@@ -246,6 +256,10 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	jumpProxyPolicy, err := newJumpProxyPolicy(opts.JumpProxyProtocol, logger)
+	if err != nil {
+		return nil, err
+	}
 
 	var jh *jumpHost
 	if opts.AuthorizedKeysFile != "" {
@@ -271,9 +285,10 @@ func New(opts Options) (*Server, error) {
 			ReadBufferSize:   8192,
 			WriteBufferSize:  8192,
 		},
-		mux:        http.NewServeMux(),
-		logger:     logger,
-		listenJump: net.Listen,
+		mux:             http.NewServeMux(),
+		logger:          logger,
+		listenJump:      net.Listen,
+		jumpProxyPolicy: jumpProxyPolicy,
 	}
 
 	cfgBytes, err := s.renderConfigJSON(DefaultJumpEndpointName)
@@ -688,6 +703,13 @@ func (s *Server) Run(ctx context.Context) error {
 			_ = l.Close()
 			return err
 		}
+		if s.jumpProxyPolicy != nil {
+			jl = &proxyproto.Listener{
+				Listener:          jl,
+				ConnPolicy:        s.jumpProxyPolicy,
+				ReadHeaderTimeout: dialTimeout,
+			}
+		}
 	}
 	s.mu.Lock()
 	s.listener = l
@@ -830,14 +852,6 @@ func (s *Server) serveJumpTCP(ctx context.Context, jl net.Listener) error {
 			return err
 		}
 		tempDelay = 0
-		trusted := isTrustedProxy(s.trustedProxies, extractAddrIP(c.RemoteAddr()))
-		if trusted {
-			c = proxyproto.NewConn(
-				c,
-				proxyproto.WithPolicy(proxyproto.USE),
-				proxyproto.SetReadHeaderTimeout(dialTimeout),
-			)
-		}
 		mu.Lock()
 		conns[c] = struct{}{}
 		mu.Unlock()
@@ -854,6 +868,36 @@ func (s *Server) serveJumpTCP(ctx context.Context, jl net.Listener) error {
 			s.jumpHost.serveTCP(ctx, conn)
 		}(c)
 	}
+}
+
+// newJumpProxyPolicy returns the PROXY protocol policy for the TCP jump host
+// listener, or nil when specs is empty. Connections from the listed sources
+// must send a PROXY header; all other connections are closed at accept time.
+func newJumpProxyPolicy(specs []string, logger *log.Logger) (proxyproto.ConnPolicyFunc, error) {
+	var ranges []string
+	for _, spec := range specs {
+		for _, entry := range strings.Split(spec, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				return nil, fmt.Errorf("invalid --jump-proxy-protocol %q", spec)
+			}
+			ranges = append(ranges, entry)
+		}
+	}
+	if len(ranges) == 0 {
+		return nil, nil
+	}
+	policy, err := proxyproto.TrustProxyHeaderFromRanges(ranges)
+	if err != nil {
+		return nil, fmt.Errorf("invalid --jump-proxy-protocol: %w", err)
+	}
+	return func(opts proxyproto.ConnPolicyOptions) (proxyproto.Policy, error) {
+		p, err := policy(opts)
+		if err != nil {
+			logger.Printf("jump host rejected TCP connection from %s: not a --jump-proxy-protocol source", opts.Upstream)
+		}
+		return p, err
+	}, nil
 }
 
 // isTemporaryAcceptError reports whether an Accept error is transient (e.g.

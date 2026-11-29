@@ -1253,11 +1253,12 @@ func newJumpTCPConn(c net.Conn) *jumpTCPConn {
 }
 
 // RemoteAddr returns the client address used for logging and certificate
-// source-address checks. For connections from trusted proxies, only the
-// source address of a PROXY header is used. When a trusted proxy sends no
-// header, a LOCAL/UNKNOWN header, or a header without a source address, the
-// client address is unknown and never matches source-address, rather than
-// falling back to the proxy's own address.
+// source-address checks. For connections accepted through
+// --jump-proxy-protocol, only the source address of the PROXY header is used.
+// When the header is missing or invalid (the connection then fails), or is a
+// LOCAL/UNKNOWN header or one without a source address, the client address is
+// unknown and never matches source-address, rather than falling back to the
+// proxy's own address.
 func (c *jumpTCPConn) RemoteAddr() net.Addr {
 	if pConn, ok := c.Conn.(*proxyproto.Conn); ok {
 		hdr := pConn.ProxyHeader()

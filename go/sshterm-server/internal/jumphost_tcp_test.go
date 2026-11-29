@@ -69,20 +69,23 @@ func (l *fakeAcceptListener) Calls() int {
 	return l.calls
 }
 
-func newJumpTestServer(t *testing.T, trustedProxies []string, errs ...error) (*Server, *fakeAcceptListener) {
+func newJumpTestServer(t *testing.T, setOpts func(*Options), errs ...error) (*Server, *fakeAcceptListener) {
 	t.Helper()
 	_, _, pubKeyLine := generateTestSSHKey(t)
 	akFile := filepath.Join(t.TempDir(), "authorized_keys")
 	if err := os.WriteFile(akFile, []byte(`permitopen="*:22" `+pubKeyLine+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Options{
+	opts := Options{
 		Addr:               "127.0.0.1:0",
 		JumpAddr:           "127.0.0.1:0",
 		AuthorizedKeysFile: akFile,
-		TrustedProxies:     trustedProxies,
 		Logger:             log.New(io.Discard, "", 0),
-	})
+	}
+	if setOpts != nil {
+		setOpts(&opts)
+	}
+	srv, err := New(opts)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -189,9 +192,12 @@ func TestJumpHostTCPServerBannerNotDelayed(t *testing.T) {
 	}{
 		{"no trusted proxies", nil},
 		{"untrusted peer", []string{"10.10.0.0/16"}},
+		// --trusted-proxies only applies to X-Forwarded-For, so the TCP
+		// jump host never waits for a PROXY header.
+		{"trusted peer", []string{"127.0.0.1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, _ := newJumpTestServer(t, tc.trusted)
+			srv, _ := newJumpTestServer(t, func(o *Options) { o.TrustedProxies = tc.trusted })
 			ctx, cancel := context.WithCancel(context.Background())
 			errCh := make(chan error, 1)
 			go func() { errCh <- srv.Run(ctx) }()
@@ -265,5 +271,44 @@ func TestResolveClientAddrUnknown(t *testing.T) {
 	}
 	if got, want := addr.String(), "unknown(via 127.0.0.1:1234)"; got != want {
 		t.Errorf("String() = %q, want %q", got, want)
+	}
+}
+
+func TestJumpProxyProtocolOptions(t *testing.T) {
+	_, _, pubKeyLine := generateTestSSHKey(t)
+	akFile := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(akFile, []byte(`permitopen="*:22" `+pubKeyLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		jumpAddr string
+		specs    []string
+		wantErr  string
+	}{
+		{"valid", "127.0.0.1:0", []string{"127.0.0.1, 10.0.0.0/8", "::1"}, ""},
+		{"requires jump-addr", "", []string{"127.0.0.1"}, "--jump-proxy-protocol requires --jump-addr"},
+		{"invalid IP", "127.0.0.1:0", []string{"not-an-ip"}, "invalid --jump-proxy-protocol"},
+		{"invalid CIDR", "127.0.0.1:0", []string{"10.0.0.0/33"}, "invalid --jump-proxy-protocol"},
+		{"empty entry", "127.0.0.1:0", []string{"127.0.0.1,"}, "invalid --jump-proxy-protocol"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := New(Options{
+				Addr:               "127.0.0.1:0",
+				JumpAddr:           tc.jumpAddr,
+				JumpProxyProtocol:  tc.specs,
+				AuthorizedKeysFile: akFile,
+				Logger:             log.New(io.Discard, "", 0),
+			})
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("New err = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }
