@@ -1243,9 +1243,11 @@ func (c *jumpWSConn) SetWriteDeadline(t time.Time) error {
 	return c.ws.SetWriteDeadline(t)
 }
 
+// jumpTCPConn wraps a --jump-addr connection to report the PROXY protocol
+// client address (see RemoteAddr) and to put a deadline on every write, so a
+// client that stops reading cannot block the SSH connection forever.
 type jumpTCPConn struct {
 	net.Conn
-	writeMu sync.Mutex
 }
 
 func newJumpTCPConn(c net.Conn) *jumpTCPConn {
@@ -1271,22 +1273,8 @@ func (c *jumpTCPConn) RemoteAddr() net.Addr {
 }
 
 func (c *jumpTCPConn) Write(b []byte) (int, error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
 	_ = c.Conn.SetWriteDeadline(time.Now().Add(writeWait))
 	return c.Conn.Write(b)
-}
-
-func (c *jumpTCPConn) SetDeadline(t time.Time) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	return c.Conn.SetDeadline(t)
-}
-
-func (c *jumpTCPConn) SetWriteDeadline(t time.Time) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	return c.Conn.SetWriteDeadline(t)
 }
 
 func (s *Server) handleJumpWebSocket(w http.ResponseWriter, req *http.Request) {

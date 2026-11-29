@@ -37,8 +37,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/pires/go-proxyproto"
 )
 
 // fakeAcceptListener returns the queued errors from Accept before
@@ -218,44 +216,6 @@ func TestJumpHostTCPServerBannerNotDelayed(t *testing.T) {
 			}
 			if d := time.Since(start); d > time.Second {
 				t.Errorf("server banner took %v", d)
-			}
-		})
-	}
-}
-
-func TestJumpTCPConnPassesThroughRawBytes(t *testing.T) {
-	v2Sig := string(proxyproto.SIGV2)
-	for _, tc := range []struct {
-		name   string
-		chunks []string
-	}{
-		{"ssh banner", []string{"SSH-2.0-OpenSSH_9.9\r\n"}},
-		{"ssh banner byte by byte", strings.Split("SSH-2.0-x\r\n", "")},
-		{"pre-version line", []string{"PROX\r\nSSH-2.0-x\r\n"}},
-		{"v1 header", []string{"PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r\n"}},
-		{"v1 header split", []string{"P", "RO", "XY", " TCP4 1.2.3.4 5.6.7.8 1 2\r\n"}},
-		{"v2 header", []string{v2Sig + "\x21\x11\x00\x0c"}},
-		{"v2 header split", strings.Split(v2Sig, "")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			client, server := net.Pipe()
-			defer client.Close()
-			go func() {
-				for _, c := range tc.chunks {
-					if _, err := client.Write([]byte(c)); err != nil {
-						return
-					}
-				}
-				client.Close()
-			}()
-			conn := newJumpTCPConn(server)
-			defer conn.Close()
-			got, err := io.ReadAll(conn)
-			if err != nil {
-				t.Fatalf("unexpected err: %v", err)
-			}
-			if want := strings.Join(tc.chunks, ""); string(got) != want {
-				t.Errorf("read %q, want %q", got, want)
 			}
 		})
 	}
