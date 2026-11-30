@@ -130,7 +130,7 @@ In this setup, `tlsproxy` handles TLS termination, SSO authentication, and the S
 
     In `/path/to/sshterm-config/`:
     *   Create `host_key` (e.g., `ssh-keygen -t ed25519 -N "" -f host_key`) so the jump host identity persists across restarts.
-    *   Create `authorized_keys` to control which keys or `tlsproxy` user certificates can connect and which target hosts/ports they can reach via `permitopen`. You can retrieve the CA public key from `https://ssh.example.com/ca` and add a `cert-authority` line. See [AUTHORIZED_KEYS.md](AUTHORIZED_KEYS.md) for detailed examples.
+    *   Create `authorized_keys` to control which keys or `tlsproxy` user certificates can connect and which target hosts/ports they can reach via `permitopen`. You can retrieve the CA public key from `https://ssh.example.com/ca` and add a `cert-authority` line. To grant access by group instead of by email address, set `groupPrincipals` on the `tlsproxy` SSH CA so that certificates also carry `group:<name>` principals, and match them with `principals="group:<name>"`. See [AUTHORIZED_KEYS.md](AUTHORIZED_KEYS.md) for detailed examples.
     *   Optionally, add a `config.json` and pass `--config=/config/config.json` to pre-configure `generateKeys` (e.g. with `"identityProvider": "./cert"`), `certificateAuthorities`, or `hosts`.
 
     Because `sshterm-server` automatically injects the jump host endpoint into `/config.json`, no manual `ep add` step is needed in the browser.
