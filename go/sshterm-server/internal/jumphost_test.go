@@ -787,8 +787,8 @@ func TestAuthorizedKeysDocExamples(t *testing.T) {
 			}
 		}
 	}
-	if blockCount != 4 {
-		t.Errorf("parsed %d ```text blocks from AUTHORIZED_KEYS.md, want 4", blockCount)
+	if blockCount != 5 {
+		t.Errorf("parsed %d ```text blocks from AUTHORIZED_KEYS.md, want 5", blockCount)
 	}
 }
 
