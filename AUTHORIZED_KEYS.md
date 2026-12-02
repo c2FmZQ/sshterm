@@ -15,7 +15,7 @@ This document explains how `sshterm-server` evaluates `authorized_keys` and prov
    Every active line in `authorized_keys` must explicitly declare which `host[:port]` destinations it may reach via `permitopen="..."`. Any line without an effective `permitopen` grants access to **no destinations** and is skipped during authentication (if a key or certificate matches only such lines, SSH authentication to the jump host fails).
 
 3. **SSH Username Is Ignored on the Jump Host**
-   When a user runs `ssh root@db.prod.internal` in `sshterm` using the default jump host, the SSH connection to the jump host uses `root` as the SSH transport username (`c.User()`). Meanwhile, SSH Certificate Authorities (such as [`tlsproxy`](https://github.com/c2FmZQ/tlsproxy)) issue user certificates whose principals are user identities—typically email addresses like `alice@example.com`.
+   When a user runs `ssh root@db.prod.internal` in `sshterm` using the default jump host, the SSH connection to the jump host uses `root` as the SSH transport username (`c.User()`). Meanwhile, SSH Certificate Authorities (such as [`tlsproxy`](https://github.com/c2FmZQ/tlsproxy)) issue user certificates whose principals are user identities—typically email addresses like `alice@example.com`, optionally with group principals like `group:ssh-users` (see [example 4](#4-group-principals-with-tlsproxy-groupprincipals)).
    Because `authorized_keys` on `sshterm-server` is a single global access-control file rather than a per-OS-user `~/.ssh/authorized_keys` file:
    - The SSH login username on the jump host is ignored.
    - Public keys are matched directly against non-CA lines in `authorized_keys`.
@@ -140,20 +140,63 @@ In this configuration:
 
 ---
 
-### 4. Complete Production Example
+### 4. Group Principals with `tlsproxy` `groupPrincipals`
+
+Instead of listing individual email addresses or relying on naming conventions like `qa-*@example.com`, you can grant access by group. When a `tlsproxy` SSH CA is configured with [`groupPrincipals`](https://github.com/c2FmZQ/tlsproxy/tree/main/examples/ssh#group-principals), users who are members of the listed groups get the group names, with the `group:` prefix, as extra principals in their certificates. For example, with this `tlsproxy` configuration:
+
+```yaml
+groups:
+- name: sre
+  members:
+  - email: alice@example.com
+  - email: carol@example.com
+- name: qa
+  members:
+  - email: dave@example.com
+
+sshCertificateAuthorities:
+- name: "ACME EXAMPLE SSH CA"
+  keyType: ed25519
+  publicKeyEndpoint: https://ssh.example.com/ca
+  certificateEndpoint: https://ssh.example.com/cert
+  maximumCertificateLifetime: 24h
+  groupPrincipals:
+  - sre
+  - qa
+```
+
+Alice's certificate has the principals `alice@example.com` and `group:sre`, and Dave's certificate has the principals `dave@example.com` and `group:qa`. Use the group principals in `principals="..."`:
+
+```text
+# Members of the qa group can reach *.staging.internal on port 22
+cert-authority,principals="group:qa",permitopen="*.staging.internal:22" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE tlsproxy-user-ca
+
+# Members of the sre group can reach *.prod.internal on port 22 and the 10.20.0.0/16 prod subnet
+cert-authority,principals="group:sre",permitopen="*.prod.internal:22,10.20.0.0/16:22" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE tlsproxy-user-ca
+```
+
+Things to keep in mind:
+- Email patterns like `*@example.com` never match group principals, since group principals don't contain `@`. A bare `*`, or a pattern like `group:*`, matches them.
+- Group membership is checked by `tlsproxy` when the certificate is issued. `sshterm-server` only sees the principals in the certificate, so a user who is removed from a group keeps access until their certificate expires. Use `maximumCertificateLifetime` to limit how long that can be. Removing or changing the `authorized_keys` line takes effect for the whole group on the next jump-host connection.
+- `sshterm-server` logs certificate connections with the certificate's key ID (`cert:<email>` for `tlsproxy` certificates), so connections are still attributed to individual users.
+
+---
+
+### 5. Complete Production Example
 
 Below is a complete `authorized_keys` file combining a corporate `tlsproxy` CA, a partner CA, and static emergency/automation keys:
 
 ```text
 # =============================================================================
-# Corporate User CA (issued by tlsproxy with user email addresses as principals)
+# Corporate User CA (issued by tlsproxy with user email addresses and
+# groupPrincipals group:<name> principals)
 # =============================================================================
 
 # All corporate engineers: access to development hosts on port 22
 cert-authority,principals="*@corp.example.com",permitopen="*.dev.corp.example.com:22,dev-bastion.corp.example.com:22" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE corp-ca
 
-# Database administrators: access to production and staging database clusters
-cert-authority,principals="dba-*@corp.example.com,alice@corp.example.com",permitopen="db-*.prod.corp.example.com:22,db-*.staging.corp.example.com:22" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE corp-ca
+# Database administrators (dba group) and Alice: access to production and staging database clusters
+cert-authority,principals="group:dba,alice@corp.example.com",permitopen="db-*.prod.corp.example.com:22,db-*.staging.corp.example.com:22" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE corp-ca
 
 # Network & Infrastructure SREs: access to all prod hosts and private IPv4/IPv6 subnets
 cert-authority,principals="sre-*@corp.example.com,alice@corp.example.com",permitopen="*.prod.corp.example.com:22,10.0.0.0/8:22,172.16.0.0/12:22,[2001:db8:cafe::/48]:22" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE corp-ca
