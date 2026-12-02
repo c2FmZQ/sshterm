@@ -1837,6 +1837,37 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		t.Error("expected malformed PROXY header to fail")
 	}
 
+	// 3f. Non-TCP PROXY v2 headers (UDPv4, UDPv6, UnixStream, UnixDatagram) are rejected.
+	makeNonTCPV2Header := func(proto proxyproto.AddressFamilyAndProtocol, src, dst net.Addr) []byte {
+		hdr := &proxyproto.Header{
+			Version:           2,
+			Command:           proxyproto.PROXY,
+			TransportProtocol: proto,
+			SourceAddr:        src,
+			DestinationAddr:   dst,
+		}
+		b, err := hdr.Format()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, hdrBytes := range map[string][]byte{
+		"UDPv4":        makeNonTCPV2Header(proxyproto.UDPv4, &net.UDPAddr{IP: net.ParseIP("198.51.100.42"), Port: 44444}, &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2222}),
+		"UDPv6":        makeNonTCPV2Header(proxyproto.UDPv6, &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 44444}, &net.UDPAddr{IP: net.ParseIP("::1"), Port: 2222}),
+		"UnixStream":   makeNonTCPV2Header(proxyproto.UnixStream, &net.UnixAddr{Net: "unix", Name: "198.51.100.42"}, &net.UnixAddr{Net: "unix", Name: "/tmp/dst.sock"}),
+		"UnixDatagram": makeNonTCPV2Header(proxyproto.UnixDatagram, &net.UnixAddr{Net: "unixgram", Name: "198.51.100.42"}, &net.UnixAddr{Net: "unixgram", Name: "/tmp/dst.sock"}),
+	} {
+		if c, err := dialWithRawHeader(addrTrusted, hdrBytes, pubTrusted, mintSourceCert("")); err == nil {
+			c.Close()
+			t.Errorf("expected non-TCP PROXY v2 %s header to be rejected", name)
+		}
+		if c, err := dialWithRawHeader(addrTrusted, hdrBytes, pubTrusted, mintSourceCert("198.51.100.0/24")); err == nil {
+			c.Close()
+			t.Errorf("expected non-TCP PROXY v2 %s header not to match source-address", name)
+		}
+	}
+
 	logMu.Lock()
 	logs := logBuf.String()
 	logMu.Unlock()

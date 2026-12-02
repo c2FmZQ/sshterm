@@ -15,6 +15,8 @@
 * Log non-jump WebSocket proxy connections (client address, endpoint, target address, connection open/close, and dial/upgrade failures) in `sshterm-server`, including `--trusted-proxies` `X-Forwarded-For` resolution.
 * Update go dependencies:
   * added github.com/pires/go-proxyproto v0.16.0
+  * upgraded github.com/chromedp/cdproto v0.160.10 => v0.160.13
+  * upgraded github.com/chromedp/chromedp v0.24.0 => v0.24.2
 
 ## v0.13.1
 

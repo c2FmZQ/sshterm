@@ -267,3 +267,45 @@ func TestResolveClientAddrUnknown(t *testing.T) {
 		t.Errorf("String() = %q, want %q", got, want)
 	}
 }
+
+func TestValidateJumpProxyHeaderAndRemoteAddr(t *testing.T) {
+	tcpHdr := proxyproto.HeaderProxyFromAddrs(
+		2,
+		&net.TCPAddr{IP: net.ParseIP("198.51.100.42"), Port: 44444},
+		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2222},
+	)
+	if err := validateJumpProxyHeader(tcpHdr); err != nil {
+		t.Errorf("validateJumpProxyHeader(TCPv4) = %v, want nil", err)
+	}
+	if err := validateJumpProxyHeader(&proxyproto.Header{Command: proxyproto.LOCAL, TransportProtocol: proxyproto.UNSPEC}); err != nil {
+		t.Errorf("validateJumpProxyHeader(LOCAL) = %v, want nil", err)
+	}
+
+	unixHdr := &proxyproto.Header{
+		Version:           2,
+		Command:           proxyproto.PROXY,
+		TransportProtocol: proxyproto.UnixStream,
+		SourceAddr:        &net.UnixAddr{Net: "unix", Name: "198.51.100.42"},
+		DestinationAddr:   &net.UnixAddr{Net: "unix", Name: "/tmp/dst.sock"},
+	}
+	if err := validateJumpProxyHeader(unixHdr); err == nil {
+		t.Error("validateJumpProxyHeader(UnixStream) = nil, want error")
+	}
+
+	hdrBytes, err := unixHdr.Format()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	go func() {
+		_, _ = client.Write(hdrBytes)
+	}()
+	pConn := proxyproto.NewConn(server, proxyproto.WithPolicy(proxyproto.USE))
+	jConn := newJumpTCPConn(pConn)
+	defer jConn.Close()
+	got := jConn.RemoteAddr()
+	if _, ok := got.(*unknownClientAddr); !ok {
+		t.Errorf("RemoteAddr() = %T (%v), want *unknownClientAddr", got, got)
+	}
+}

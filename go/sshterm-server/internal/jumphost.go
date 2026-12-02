@@ -1243,6 +1243,16 @@ func (c *jumpWSConn) SetWriteDeadline(t time.Time) error {
 	return c.ws.SetWriteDeadline(t)
 }
 
+func validateJumpProxyHeader(hdr *proxyproto.Header) error {
+	if hdr == nil || hdr.Command.IsLocal() {
+		return nil
+	}
+	if hdr.TransportProtocol != proxyproto.TCPv4 && hdr.TransportProtocol != proxyproto.TCPv6 {
+		return fmt.Errorf("unsupported PROXY protocol transport: %#x", byte(hdr.TransportProtocol))
+	}
+	return nil
+}
+
 type jumpTCPConn struct {
 	net.Conn
 	writeMu sync.Mutex
@@ -1254,17 +1264,20 @@ func newJumpTCPConn(c net.Conn) *jumpTCPConn {
 
 // RemoteAddr returns the client address used for logging and certificate
 // source-address checks. For connections from trusted proxies, only the
-// source address of a PROXY header is used. When a trusted proxy sends no
-// header, a LOCAL/UNKNOWN header, or a header without a source address, the
-// client address is unknown and never matches source-address, rather than
+// TCP source address of a PROXY header is used. When a trusted proxy sends no
+// header, a LOCAL/UNKNOWN header, or a header without a TCP source address,
+// the client address is unknown and never matches source-address, rather than
 // falling back to the proxy's own address.
 func (c *jumpTCPConn) RemoteAddr() net.Addr {
 	if pConn, ok := c.Conn.(*proxyproto.Conn); ok {
 		hdr := pConn.ProxyHeader()
-		if hdr == nil || hdr.Command.IsLocal() || hdr.SourceAddr == nil {
+		if hdr == nil || hdr.Command.IsLocal() {
 			return &unknownClientAddr{via: pConn.Raw().RemoteAddr()}
 		}
-		return hdr.SourceAddr
+		if src, ok := hdr.SourceAddr.(*net.TCPAddr); ok {
+			return src
+		}
+		return &unknownClientAddr{via: pConn.Raw().RemoteAddr()}
 	}
 	return c.Conn.RemoteAddr()
 }

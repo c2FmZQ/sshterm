@@ -2,10 +2,10 @@ github.com/c2FmZQ/webauthn v0.1.0 h1:Eg3YiQk+/gH2T1jPyw/hlaVK4WxLYhqTDdBwe2EKq5w
 github.com/c2FmZQ/webauthn v0.1.0/go.mod h1:wVitmVNeHvULhGba0yfU3DJUKh6u6c/6xnNpDfVfaF0=
 github.com/c2FmZQ/websocket v0.1.0 h1:gi5jERXFQamV5jYMGhFEXAzaUkZg3XJeAgGwPlPiI8I=
 github.com/c2FmZQ/websocket v0.1.0/go.mod h1:x3Du42fMQ3gcCbC8dGF2Ndnwfql4twV0wG1VgSWQyUc=
-github.com/chromedp/cdproto v0.160.10 h1:soPNCFzqDiD10c38uO6yi+TMVAHRWbtzA3mYnasagSE=
-github.com/chromedp/cdproto v0.160.10/go.mod h1:h68JaIuFr9o3yiayxEYhBdvaxgYO3shDrPSYhNlyfu0=
-github.com/chromedp/chromedp v0.24.0 h1:bARawUSS5gshTOsNbFz2YFJyjaQCt7IHcW6E2mqDABQ=
-github.com/chromedp/chromedp v0.24.0/go.mod h1:cz9BPo2oR1YBCu7e+KTdO+7uMvTTuEYh11fErlxdCuQ=
+github.com/chromedp/cdproto v0.160.13 h1:Rg4JQnS4zDOkRGKeYo7sNx/U5+hkffHvlPzhjYEYXME=
+github.com/chromedp/cdproto v0.160.13/go.mod h1:h68JaIuFr9o3yiayxEYhBdvaxgYO3shDrPSYhNlyfu0=
+github.com/chromedp/chromedp v0.24.2 h1:0hN2ipWO4aKdog1g9Hc1D1hq1YjPkBmAJnb+NJMiL60=
+github.com/chromedp/chromedp v0.24.2/go.mod h1:o9EBg6rB57R25JMXR6QMIHdik4D2hiMXM0bZae58RIk=
 github.com/cpuguy83/go-md2man/v2 v2.0.7 h1:zbFlGlXEAKlwXpmvle3d8Oe3YnkKIK4xSRTd3sHPnBo=
 github.com/cpuguy83/go-md2man/v2 v2.0.7/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

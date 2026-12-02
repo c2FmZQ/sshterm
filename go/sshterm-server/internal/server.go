@@ -836,6 +836,7 @@ func (s *Server) serveJumpTCP(ctx context.Context, jl net.Listener) error {
 				c,
 				proxyproto.WithPolicy(proxyproto.USE),
 				proxyproto.SetReadHeaderTimeout(dialTimeout),
+				proxyproto.ValidateHeader(validateJumpProxyHeader),
 			)
 		}
 		mu.Lock()
