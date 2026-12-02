@@ -4,7 +4,8 @@
 
 ### :star2: New features
 
-* Add `--jump-addr` to `sshterm-server` to expose the built-in SSH jump host over a TCP port in addition to the WebSocket endpoint, with optional HAProxy PROXY protocol (v1/v2) support trusted only from `--trusted-proxies`.
+* Add `--jump-addr` to `sshterm-server` to expose the built-in SSH jump host over a TCP port in addition to the WebSocket endpoint.
+* Add `--jump-proxy-protocol <ip|cidr[,...]>` to `sshterm-server` to put `--jump-addr` behind a HAProxy PROXY protocol (v1/v2) proxy. When set, `--jump-addr` connections must come from the listed addresses and must send a PROXY header.
 
 ### :lock: Security fixes
 

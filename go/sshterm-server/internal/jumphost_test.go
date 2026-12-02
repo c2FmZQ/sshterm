@@ -1638,7 +1638,7 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		return ssh.NewClient(c, chans, reqs), nil
 	}
 
-	startServer := func(trustedProxies []string, logWriter io.Writer) (*Server, string, context.CancelFunc) {
+	startServer := func(trustedProxies, jumpProxyProtocol []string, logWriter io.Writer) (*Server, string, context.CancelFunc) {
 		t.Helper()
 		logger := log.New(io.Discard, "", 0)
 		if logWriter != nil {
@@ -1649,6 +1649,7 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 			JumpAddr:           "127.0.0.1:0",
 			AuthorizedKeysFile: akFile,
 			TrustedProxies:     trustedProxies,
+			JumpProxyProtocol:  jumpProxyProtocol,
 			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 				if address == "host.example.com:22" {
 					return (&net.Dialer{}).DialContext(ctx, "tcp", targetAddr)
@@ -1701,73 +1702,87 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		return b
 	}
 
-	// 1. Without TrustedProxies: direct SSH succeeds, PROXY v1/v2 headers are not trusted.
-	srvNoTrust, addrNoTrust, _ := startServer(nil, nil)
-	pubNoTrust := srvNoTrust.jumpHost.signer.PublicKey()
-
-	if c, err := dialWithRawHeader(addrNoTrust, nil, pubNoTrust, mintSourceCert("127.0.0.0/8")); err != nil {
-		t.Errorf("direct SSH without TrustedProxies failed: %v", err)
-	} else {
-		c.Close()
+	newLogBuf := func() (func() string, io.Writer) {
+		var (
+			mu  sync.Mutex
+			buf bytes.Buffer
+		)
+		return func() string {
+				mu.Lock()
+				defer mu.Unlock()
+				return buf.String()
+			}, writerFunc(func(p []byte) (int, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return buf.Write(p)
+			})
 	}
-	for name, hdrBytes := range map[string][]byte{
+	spoofHeaders := map[string][]byte{
 		"v1": makeV1Header("203.0.113.5", 54321),
 		"v2": makeV2Header("203.0.113.5", 54321),
+	}
+
+	// 1. Without JumpProxyProtocol, PROXY headers are never honored and the
+	// TCP peer address is used, even when the peer is in TrustedProxies
+	// (which only applies to X-Forwarded-For).
+	for name, trusted := range map[string][]string{
+		"no trusted proxies":   nil,
+		"untrusted peer":       {"10.10.0.0/16"},
+		"peer in trusted list": {"127.0.0.1/32"},
 	} {
-		if c, err := dialWithRawHeader(addrNoTrust, hdrBytes, pubNoTrust, mintSourceCert("203.0.113.0/24")); err == nil {
+		srvNoPP, addrNoPP, _ := startServer(trusted, nil, nil)
+		pubNoPP := srvNoPP.jumpHost.signer.PublicKey()
+
+		if c, err := dialWithRawHeader(addrNoPP, nil, pubNoPP, mintSourceCert("127.0.0.0/8")); err != nil {
+			t.Errorf("%s: direct SSH without JumpProxyProtocol failed: %v", name, err)
+		} else {
 			c.Close()
-			t.Errorf("expected PROXY %s header without TrustedProxies not to spoof source-address", name)
+		}
+		for hdrName, hdrBytes := range spoofHeaders {
+			if c, err := dialWithRawHeader(addrNoPP, hdrBytes, pubNoPP, mintSourceCert("203.0.113.0/24")); err == nil {
+				c.Close()
+				t.Errorf("%s: expected PROXY %s header without JumpProxyProtocol not to spoof source-address", name, hdrName)
+			}
+		}
+		// PROXY v1 is not parsed as PROXY protocol; SSH skips pre-version lines and uses the real peer address.
+		if c, err := dialWithRawHeader(addrNoPP, makeV1Header("203.0.113.5", 54321), pubNoPP, mintSourceCert("127.0.0.0/8")); err != nil {
+			t.Errorf("%s: expected PROXY v1 header without JumpProxyProtocol to be ignored and use peer address: %v", name, err)
+		} else {
+			c.Close()
 		}
 	}
-	// PROXY v1 is not parsed as PROXY protocol; SSH skips pre-version lines and uses the real peer address.
-	if c, err := dialWithRawHeader(addrNoTrust, makeV1Header("203.0.113.5", 54321), pubNoTrust, mintSourceCert("127.0.0.0/8")); err != nil {
-		t.Errorf("expected PROXY v1 header without TrustedProxies to be ignored and use peer address: %v", err)
-	} else {
-		c.Close()
-	}
 
-	// 2. With TrustedProxies not matching 127.0.0.1: direct SSH succeeds, PROXY v1/v2 headers are not trusted.
-	srvOtherTrust, addrOtherTrust, _ := startServer([]string{"10.10.0.0/16"}, nil)
-	pubOtherTrust := srvOtherTrust.jumpHost.signer.PublicKey()
-
-	if c, err := dialWithRawHeader(addrOtherTrust, nil, pubOtherTrust, mintSourceCert("127.0.0.0/8")); err != nil {
-		t.Errorf("direct SSH from untrusted peer failed: %v", err)
-	} else {
+	// 2. With JumpProxyProtocol not matching 127.0.0.1: every connection is
+	// rejected at accept time, with or without a PROXY header.
+	otherLogs, otherLogW := newLogBuf()
+	srvOtherPP, addrOtherPP, _ := startServer(nil, []string{"10.10.0.0/16"}, otherLogW)
+	pubOtherPP := srvOtherPP.jumpHost.signer.PublicKey()
+	if c, err := dialWithRawHeader(addrOtherPP, nil, pubOtherPP, mintSourceCert("")); err == nil {
 		c.Close()
+		t.Error("expected direct SSH from a non-JumpProxyProtocol peer to be rejected")
 	}
-	for name, hdrBytes := range map[string][]byte{
-		"v1": makeV1Header("203.0.113.5", 54321),
-		"v2": makeV2Header("203.0.113.5", 54321),
-	} {
-		if c, err := dialWithRawHeader(addrOtherTrust, hdrBytes, pubOtherTrust, mintSourceCert("203.0.113.0/24")); err == nil {
+	for hdrName, hdrBytes := range spoofHeaders {
+		if c, err := dialWithRawHeader(addrOtherPP, hdrBytes, pubOtherPP, mintSourceCert("")); err == nil {
 			c.Close()
-			t.Errorf("expected PROXY %s header from untrusted peer not to spoof source-address", name)
+			t.Errorf("expected PROXY %s header from a non-JumpProxyProtocol peer to be rejected", hdrName)
 		}
 	}
+	if logs := otherLogs(); !strings.Contains(logs, "jump host rejected TCP connection from 127.0.0.1:") {
+		t.Errorf("expected rejection to be logged, got:\n%s", logs)
+	}
 
-	// 3. With TrustedProxies matching 127.0.0.1: both direct SSH and PROXY v1/v2 succeed,
-	// and PROXY header client IP is used for logging and source-address validation.
-	var (
-		logMu  sync.Mutex
-		logBuf bytes.Buffer
-	)
-	srvTrusted, addrTrusted, _ := startServer([]string{"127.0.0.1/32"}, writerFunc(func(p []byte) (int, error) {
-		logMu.Lock()
-		defer logMu.Unlock()
-		return logBuf.Write(p)
-	}))
+	// 3. With JumpProxyProtocol matching 127.0.0.1: the PROXY header is
+	// required, and its client IP is used for logging and source-address
+	// validation.
+	trustedLogs, trustedLogW := newLogBuf()
+	srvTrusted, addrTrusted, _ := startServer(nil, []string{"127.0.0.1/32"}, trustedLogW)
 	pubTrusted := srvTrusted.jumpHost.signer.PublicKey()
 
-	// 3a. Direct connection from trusted IP without PROXY header still works (optional PROXY protocol),
-	// but the client address is unknown, so source-address never matches (not even the proxy's own IP).
-	if c, err := dialWithRawHeader(addrTrusted, nil, pubTrusted, mintSourceCert("")); err != nil {
-		t.Errorf("direct SSH without PROXY header from trusted peer failed: %v", err)
-	} else {
+	// 3a. A connection without a PROXY header fails, even without a
+	// source-address restriction.
+	if c, err := dialWithRawHeader(addrTrusted, nil, pubTrusted, mintSourceCert("")); err == nil {
 		c.Close()
-	}
-	if c, err := dialWithRawHeader(addrTrusted, nil, pubTrusted, mintSourceCert("127.0.0.0/8")); err == nil {
-		c.Close()
-		t.Error("expected missing PROXY header from trusted proxy not to match proxy's own 127.0.0.0/8")
+		t.Error("expected SSH without PROXY header from JumpProxyProtocol peer to fail")
 	}
 
 	// 3b. PROXY v1 header from trusted proxy.
@@ -1825,7 +1840,13 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		t.Errorf("output = %q, want %q", out, "target-exec:proxyproto")
 	}
 
-	// 3d. PROXY UNKNOWN from trusted proxy fails closed for source-address checks.
+	// 3d. PROXY UNKNOWN from trusted proxy is accepted, but the client
+	// address is unknown and fails closed for source-address checks.
+	if c, err := dialWithRawHeader(addrTrusted, []byte("PROXY UNKNOWN\r\n"), pubTrusted, mintSourceCert("")); err != nil {
+		t.Errorf("expected PROXY UNKNOWN without source-address to succeed: %v", err)
+	} else {
+		c.Close()
+	}
 	if c, err := dialWithRawHeader(addrTrusted, []byte("PROXY UNKNOWN\r\n"), pubTrusted, mintSourceCert("127.0.0.0/8")); err == nil {
 		c.Close()
 		t.Error("expected PROXY UNKNOWN not to match proxy's own 127.0.0.0/8")
@@ -1868,9 +1889,7 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		}
 	}
 
-	logMu.Lock()
-	logs := logBuf.String()
-	logMu.Unlock()
+	logs := trustedLogs()
 	if !strings.Contains(logs, "client=203.0.113.5:54321") {
 		t.Errorf("expected logs to contain client=203.0.113.5:54321, got:\n%s", logs)
 	}
