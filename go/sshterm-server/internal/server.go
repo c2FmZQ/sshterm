@@ -707,6 +707,7 @@ func (s *Server) Run(ctx context.Context) error {
 			jl = &proxyproto.Listener{
 				Listener:          jl,
 				ConnPolicy:        s.jumpProxyPolicy,
+				ValidateHeader:    validateJumpProxyHeader,
 				ReadHeaderTimeout: dialTimeout,
 			}
 		}

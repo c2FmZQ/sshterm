@@ -1243,6 +1243,16 @@ func (c *jumpWSConn) SetWriteDeadline(t time.Time) error {
 	return c.ws.SetWriteDeadline(t)
 }
 
+func validateJumpProxyHeader(hdr *proxyproto.Header) error {
+	if hdr == nil || hdr.Command.IsLocal() {
+		return nil
+	}
+	if hdr.TransportProtocol != proxyproto.TCPv4 && hdr.TransportProtocol != proxyproto.TCPv6 {
+		return fmt.Errorf("unsupported PROXY protocol transport: %#x", byte(hdr.TransportProtocol))
+	}
+	return nil
+}
+
 // jumpTCPConn wraps a --jump-addr connection to report the PROXY protocol
 // client address (see RemoteAddr) and to put a deadline on every write, so a
 // client that stops reading cannot block the SSH connection forever.
@@ -1256,18 +1266,21 @@ func newJumpTCPConn(c net.Conn) *jumpTCPConn {
 
 // RemoteAddr returns the client address used for logging and certificate
 // source-address checks. For connections accepted through
-// --jump-proxy-protocol, only the source address of the PROXY header is used.
-// When the header is missing or invalid (the connection then fails), or is a
-// LOCAL/UNKNOWN header or one without a source address, the client address is
-// unknown and never matches source-address, rather than falling back to the
-// proxy's own address.
+// --jump-proxy-protocol, only the TCP source address of the PROXY header is
+// used. When the header is missing or invalid (the connection then fails), or
+// is a LOCAL/UNKNOWN header or one without a TCP source address, the client
+// address is unknown and never matches source-address, rather than falling
+// back to the proxy's own address.
 func (c *jumpTCPConn) RemoteAddr() net.Addr {
 	if pConn, ok := c.Conn.(*proxyproto.Conn); ok {
 		hdr := pConn.ProxyHeader()
-		if hdr == nil || hdr.Command.IsLocal() || hdr.SourceAddr == nil {
+		if hdr == nil || hdr.Command.IsLocal() {
 			return &unknownClientAddr{via: pConn.Raw().RemoteAddr()}
 		}
-		return hdr.SourceAddr
+		if src, ok := hdr.SourceAddr.(*net.TCPAddr); ok {
+			return src
+		}
+		return &unknownClientAddr{via: pConn.Raw().RemoteAddr()}
 	}
 	return c.Conn.RemoteAddr()
 }
