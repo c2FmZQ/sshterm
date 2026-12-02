@@ -34,6 +34,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall/js"
 	"time"
@@ -78,8 +79,10 @@ func New(cfg *Config) (*App, error) {
 			Keys:        make(map[string]*key),
 			Params:      make(map[string]any),
 		},
-		inShell:  new(atomic.Bool),
-		atPrompt: new(atomic.Bool),
+		inShell:   new(atomic.Bool),
+		atPrompt:  new(atomic.Bool),
+		listeners: make(map[int]func(GUIState)),
+		changeCh:  make(chan struct{}, 1),
 	}
 	app.commands = []*cli.App{
 		{
@@ -165,6 +168,17 @@ type App struct {
 	inShell    *atomic.Bool
 	atPrompt   *atomic.Bool
 	presetDone bool
+
+	// cmdMu is held while a command runs.
+	cmdMu sync.Mutex
+	// execMu protects execReq, the command that Exec is waiting for.
+	execMu  sync.Mutex
+	execReq *execRequest
+	// listeners are notified when the state changes. See OnChange.
+	listenersMu   sync.Mutex
+	listeners     map[int]func(GUIState)
+	listenerCount int
+	changeCh      chan struct{}
 }
 
 type appData struct {
@@ -375,12 +389,16 @@ func (a *App) Run() error {
 		a.bc.Set("onmessage", bcCb)
 	}
 
+	// Like a command, the initialization must not run at the same time as
+	// State, which may reload the data.
+	a.cmdMu.Lock()
 	if err := a.initDB(); err != nil {
 		t.Errorf("%v", err)
 	}
 	if err := a.initPresetConfig(); err != nil {
 		t.Errorf("%v", err)
 	}
+	a.cmdMu.Unlock()
 	if theme, ok := a.data.Params["theme"].(string); ok {
 		a.setTheme(theme)
 	} else if theme := a.cfg.Theme; theme != "" {
@@ -391,10 +409,13 @@ func (a *App) Run() error {
 			a.db.Close()
 		}
 	}()
+	go a.changeNotifier(ctx)
 
 	if a.cfg.AutoConnect != nil {
 		jsutil.TryCatch(
 			func() { // try
+				a.cmdMu.Lock()
+				defer a.cmdMu.Unlock()
 				ctx, cancel := context.WithCancel(ctx)
 				defer a.ctrlC(cancel)()
 				username := a.cfg.AutoConnect.Username
@@ -417,9 +438,7 @@ func (a *App) Run() error {
 		return nil
 	}
 
-	shortcuts := map[string]struct {
-		cmd, desc string
-	}{
+	shortcuts := map[string]shortcut{
 		"\x12":     {"reload\r", "CTRL-R"},
 		"\x0c":     {"clear\r", "CTRL-L"},
 		"\x1bh":    {"help shortcuts\r", "ALT-H"},
@@ -427,6 +446,7 @@ func (a *App) Run() error {
 		"\x1bb":    {"db restore\r", "ALT-B"},
 		"\x1b\x02": {"db backup\r", "CTRL-ALT-B"},
 		"\x1b\x17": {"db wipe\r", "CTRL-ALT-W"},
+		"\x1bg":    {"set gui toggle\r", "ALT-G"},
 	}
 	done := t.OnData(func(k string) any {
 		if a.inShell.Load() || !a.atPrompt.Load() {
@@ -455,79 +475,110 @@ func (a *App) Run() error {
 
 	for {
 		a.atPrompt.Store(true)
-		line, err := t.ReadLine()
+		a.notifyChange()
+		line, err := t.ReadCommandLine()
 		a.atPrompt.Store(false)
+		a.notifyChange()
+		req := a.takeExecRequest(line, err)
 		if err != nil {
 			return err
 		}
-		args, _ := shellwords.Parse(line)
-		if len(args) == 0 {
-			continue
+		a.cmdMu.Lock()
+		cmdErr := a.runCommandLine(line, shortcuts, commandMap)
+		a.cmdMu.Unlock()
+		exit := errors.Is(cmdErr, errExit)
+		if exit {
+			cmdErr = nil
 		}
-		a.refreshDB()
-		switch name := args[0]; name {
-		case "help", "?":
-			if len(args) == 2 && args[1] == "shortcuts" {
-				t.Printf("Available shortcuts:\n")
-				type pair struct {
-					a, b string
-				}
-				var h []pair
-				maxLen := 0
-				for _, v := range shortcuts {
-					cmd := strings.Trim(fmt.Sprintf("%q", v.cmd), `"`)
-					maxLen = max(maxLen, len(cmd))
-					h = append(h, pair{cmd, v.desc})
-				}
-				sort.Slice(h, func(i, j int) bool {
-					return h[i].a < h[j].a
-				})
-				for _, c := range h {
-					t.Printf("  %*s - %s\n", -maxLen, c.a, c.b)
-				}
-				continue
-			}
-			t.Printf("Available commands:\n")
-			maxLen := 0
-			for _, c := range a.commands {
-				maxLen = max(maxLen, len(c.Name))
-			}
-			for _, c := range a.commands {
-				t.Printf("  %*s - %s\n", -maxLen, c.Name, c.Usage)
-			}
-			t.Printf("Run any command with --help for more details.\n")
-
-		case "exit":
-			t.Greenf("Goodbye\n")
+		if req != nil {
+			req.done <- cmdErr
+		}
+		if exit {
 			return nil
-
-		default:
-			cmd, ok := commandMap[name]
-			if !ok {
-				t.Errorf("Unknown command %q. Try \"help\"", name)
-				continue
-			}
-			jsutil.TryCatch(
-				func() { // try
-					ctx, cancel := context.WithCancel(a.ctx)
-					defer a.ctrlC(cancel)()
-					a.ssoDeclined = false
-					if err := cmd.RunContext(ctx, args); err != nil {
-						if errors.Is(err, context.Canceled) {
-							t.Errorf("Aborted")
-						} else {
-							// Errors may contain text from the remote server.
-							t.Errorf("%s", termsafe.Text(err.Error()))
-						}
-					}
-				},
-				func(err any) { // catch
-					t.Errorf("%T %v", err, err)
-					t.Errorf("%s", debug.Stack())
-				},
-			)
 		}
 	}
+}
+
+var errExit = errors.New("exit")
+
+type shortcut struct {
+	cmd, desc string
+}
+
+// runCommandLine runs one command line typed at the command prompt. The
+// command's error is shown in the terminal, and returned.
+func (a *App) runCommandLine(line string, shortcuts map[string]shortcut, commandMap map[string]*cli.App) (cmdErr error) {
+	t := a.term
+	args, _ := shellwords.Parse(line)
+	if len(args) == 0 {
+		return nil
+	}
+	a.refreshDB()
+	switch name := args[0]; name {
+	case "help", "?":
+		if len(args) == 2 && args[1] == "shortcuts" {
+			t.Printf("Available shortcuts:\n")
+			type pair struct {
+				a, b string
+			}
+			var h []pair
+			maxLen := 0
+			for _, v := range shortcuts {
+				cmd := strings.Trim(fmt.Sprintf("%q", v.cmd), `"`)
+				maxLen = max(maxLen, len(cmd))
+				h = append(h, pair{cmd, v.desc})
+			}
+			sort.Slice(h, func(i, j int) bool {
+				return h[i].a < h[j].a
+			})
+			for _, c := range h {
+				t.Printf("  %*s - %s\n", -maxLen, c.a, c.b)
+			}
+			return nil
+		}
+		t.Printf("Available commands:\n")
+		maxLen := 0
+		for _, c := range a.commands {
+			maxLen = max(maxLen, len(c.Name))
+		}
+		for _, c := range a.commands {
+			t.Printf("  %*s - %s\n", -maxLen, c.Name, c.Usage)
+		}
+		t.Printf("Run any command with --help for more details.\n")
+
+	case "exit":
+		t.Greenf("Goodbye\n")
+		return errExit
+
+	default:
+		cmd, ok := commandMap[name]
+		if !ok {
+			t.Errorf("Unknown command %q. Try \"help\"", name)
+			return fmt.Errorf("unknown command %q", name)
+		}
+		jsutil.TryCatch(
+			func() { // try
+				ctx, cancel := context.WithCancel(a.ctx)
+				defer a.ctrlC(cancel)()
+				a.ssoDeclined = false
+				if err := cmd.RunContext(ctx, args); err != nil {
+					cmdErr = err
+					if errors.Is(err, context.Canceled) {
+						t.Errorf("Aborted")
+					} else {
+						// Errors may contain text from the remote server.
+						t.Errorf("%s", termsafe.Text(err.Error()))
+					}
+				}
+			},
+			func(err any) { // catch
+				t.Errorf("%T %v", err, err)
+				t.Errorf("%s", debug.Stack())
+				cmdErr = fmt.Errorf("%v", err)
+			},
+		)
+	}
+	return cmdErr
 }
 
 // ssoLogin is called when a request to rawURL failed with cause. If the
@@ -791,6 +842,14 @@ func (a *App) autoCompleteWords(args []string) []string {
 	}
 	if args[0] == "set" && len(args) == 3 {
 		switch args[1] {
+		case "gui":
+			var words []string
+			for _, v := range []string{"off", "on", "toggle"} {
+				if strings.HasPrefix(v, last) {
+					words = append(words, v)
+				}
+			}
+			return words
 		case "theme":
 			var words []string
 			for _, v := range []string{"dark", "green", "light"} {

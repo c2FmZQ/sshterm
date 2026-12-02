@@ -85,21 +85,21 @@ func Start(this js.Value, args []js.Value) (result any) {
 		if err != nil {
 			return nil, err
 		}
-		return jsutil.NewObject(map[string]any{
-			"close": js.FuncOf(func(this js.Value, args []js.Value) any {
-				a.Stop()
-				return nil
-			}),
-			"done": jsutil.NewPromise(func() (any, error) {
-				for {
-					if err := a.Run(); err != io.EOF {
-						if err == context.Canceled {
-							return "closed", nil
-						}
-						return "exited", err
+		obj := a.GUIBridge()
+		obj["close"] = js.FuncOf(func(this js.Value, args []js.Value) any {
+			a.Stop()
+			return nil
+		})
+		obj["done"] = jsutil.NewPromise(func() (any, error) {
+			for {
+				if err := a.Run(); err != io.EOF {
+					if err == context.Canceled {
+						return "closed", nil
 					}
+					return "exited", err
 				}
-			}),
-		}), nil
+			}
+		})
+		return jsutil.NewObject(obj), nil
 	})
 }

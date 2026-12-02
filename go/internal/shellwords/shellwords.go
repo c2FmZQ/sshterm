@@ -190,3 +190,56 @@ func UnquoteWild(s string) string {
 	}
 	return buf
 }
+
+func isSafe(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		return true
+	}
+	switch r {
+	case '@', '%', '+', '=', ':', ',', '.', '/', '_', '-':
+		return true
+	}
+	return false
+}
+
+// Quote returns s quoted such that Parse returns it as a single argument.
+func Quote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if !isSafe(r) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	// Backslashes are literal inside single quotes. A single quote is
+	// written as '\'' (end quote, escaped quote, start quote).
+	out := "'"
+	for _, r := range s {
+		if r == '\'' {
+			out += `'\''`
+			continue
+		}
+		out += string(r)
+	}
+	return out + "'"
+}
+
+// Join quotes each argument and joins them with spaces. Parse(Join(args))
+// returns args.
+func Join(args []string) string {
+	var out string
+	for i, a := range args {
+		if i > 0 {
+			out += " "
+		}
+		out += Quote(a)
+	}
+	return out
+}

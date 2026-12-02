@@ -71,10 +71,48 @@ func (a *App) setCommand() *cli.App {
 	ret := &cli.App{
 		Name:            "set",
 		Usage:           "Set parameters",
-		UsageText:       "set <jump-hosts|theme>",
+		UsageText:       "set <gui|jump-hosts|theme>",
 		Description:     "The set command is used to change app parameters.",
 		HideHelpCommand: true,
 		Commands: []*cli.Command{
+			{
+				Name:      "gui",
+				Usage:     "Show or hide the graphical command panel.",
+				UsageText: "set gui [on|off|toggle]",
+				Action: func(ctx *cli.Context) error {
+					if ctx.Args().Len() > 1 {
+						cli.ShowSubcommandHelp(ctx)
+						return nil
+					}
+					if ctx.Args().Len() == 1 {
+						var v bool
+						switch ctx.Args().Get(0) {
+						case "on":
+							v = true
+						case "off":
+							v = false
+						case "toggle":
+							v = !a.guiEnabled()
+						default:
+							cli.ShowSubcommandHelp(ctx)
+							return nil
+						}
+						if a.cfg.AutoConnect != nil {
+							return errors.New("the gui is not available with autoConnect")
+						}
+						a.data.Params["gui"] = v
+						if err := a.saveParams(true); err != nil {
+							return err
+						}
+					}
+					if a.guiEnabled() {
+						a.term.Printf("GUI is on\n")
+					} else {
+						a.term.Printf("GUI is off\n")
+					}
+					return nil
+				},
+			},
 			{
 				Name:      "jump-hosts",
 				Usage:     "Set or show the default jump hosts.",

@@ -34,6 +34,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 
 	"golang.org/x/term"
@@ -49,6 +50,7 @@ func New(ctx context.Context, t js.Value) *Terminal {
 			ctx:      ctx,
 			xt:       t,
 			dataCh:   make(chan []byte, 100),
+			injectCh: make(chan []byte, 1),
 			closeCh:  make(chan struct{}),
 			resizeCh: make(chan resizeEvent, 10),
 			onData:   make(map[int]func(k string) any),
@@ -148,6 +150,11 @@ type termWrapper struct {
 	funcs    []js.Func
 	r        []byte
 
+	// injectCh holds a line queued by Inject. It is only read while
+	// acceptInject is set, i.e. by ReadCommandLine.
+	injectCh     chan []byte
+	acceptInject atomic.Bool
+
 	mu          sync.Mutex
 	onResizeCtx context.Context
 	onResize    func(h, w int) error
@@ -182,10 +189,17 @@ func (t *termWrapper) Close() error {
 }
 
 func (t *termWrapper) readChunk() error {
+	var injectCh chan []byte
+	if t.acceptInject.Load() {
+		injectCh = t.injectCh
+	}
 	select {
 	case <-t.ctx.Done():
 		return t.ctx.Err()
 	case b := <-t.dataCh:
+		t.r = append(t.r, b...)
+		return nil
+	case b := <-injectCh:
 		t.r = append(t.r, b...)
 		return nil
 	case <-t.closeCh:
@@ -409,6 +423,37 @@ func (t *Terminal) ReadLine() (line string, err error) {
 	line, err = t.vt.ReadLine()
 	line = strings.TrimRight(line, "\r\n")
 	return
+}
+
+// ReadCommandLine is like ReadLine, but a line queued with Inject while it
+// waits is processed as if it was typed by the user.
+func (t *Terminal) ReadCommandLine() (line string, err error) {
+	t.tw.acceptInject.Store(true)
+	defer t.tw.acceptInject.Store(false)
+	return t.ReadLine()
+}
+
+// Inject queues line to be read by ReadCommandLine as if it was typed by the
+// user: it is echoed and added to the history. Any text that the user already
+// typed on the current line is replaced. The line must not contain control
+// characters. Inject returns false if another line is already queued.
+func (t *Terminal) Inject(line string) bool {
+	select {
+	case t.tw.injectCh <- []byte("\x05\x15" + line + "\r"): // ^E ^U line ENTER
+		return true
+	default:
+		return false
+	}
+}
+
+// DropInjected discards the line queued by Inject, if it was not read yet.
+func (t *Terminal) DropInjected() bool {
+	select {
+	case <-t.tw.injectCh:
+		return true
+	default:
+		return false
+	}
 }
 
 func (t *Terminal) ReadPassword(prompt string) (line string, err error) {

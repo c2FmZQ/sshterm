@@ -18,6 +18,7 @@ The core client is written in Go and compiled to WebAssembly (WASM), allowing it
 *   Backup and restore configuration and keys.
 *   Keyboard-interactive authentication.
 *   Persistence of data to browser local storage.
+*   Optional graphical command panel (`set gui on`) with menus and dialogs for most commands.
 
 ## Getting Started
 
@@ -215,6 +216,7 @@ Here is an example with explanations of the fields:
 *   `dbName`: The name of the IndexedDB database to use (defaults to `"sshterm"`).
 *   `persist`: Controls whether settings are saved to the browser's local storage. When `false`, all data is cleared on reload.
 *   `theme`: Sets the visual theme (e.g., "dark", "light", "green").
+*   `gui`: When `true`, shows the graphical command panel by default. Users can still turn it off with `set gui off`.
 *   `jumpHosts`: Default comma-separated jump host(s) used when connecting to a target that does not match any configured endpoint.
 *   `certificateAuthorities`: Specifies trusted Certificate Authorities for verifying host certificates.
     *   `name`: A unique name for the CA.
@@ -312,6 +314,12 @@ For this to work, you only need a configured endpoint for the *first* jump host.
 
     > **Note:** Because each hop establishes an independent SSH session with its own session ID, authenticating with a WebAuthn (`ecdsa-sk`) key requires a separate security key touch or passkey verification for each hop that uses the key (e.g., once for the jump host and once for the destination host).
 
+### Graphical Command Panel
+
+The optional command panel, turned on with `set gui on` (or `"gui": true` in `config.json`), shows the keys, agent, endpoints, known hosts, and certificate authorities, with menus and dialogs to manage them, and a form to start `ssh` and `sftp` connections. Open it with the ☰ button next to the tab buttons. It appears over the terminal, and closes when you click ×, press Escape, or run a command.
+
+The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. Commands that need more input, e.g. a passphrase or a confirmation, ask for it in the terminal. The panel is disabled while a command or a session is running in the current tab.
+
 ### Command Reference
 
 Here is a list of all available commands. Most commands follow a `command <sub-command> [arguments]` pattern.
@@ -397,6 +405,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 
 #### Terminal and Application
 
+*   `set gui [on|off|toggle]` - Shows or hides the graphical command panel (also `ALT-G`).
 *   `set jump-hosts [<jump-hosts>|none]` - Sets or shows the default jump hosts.
 *   `set theme <light|dark|green>` - Sets the color theme.
 *   `clear` - Clears the terminal screen.

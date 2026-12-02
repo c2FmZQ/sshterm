@@ -33,6 +33,10 @@ type Config struct {
 	// Theme is the default color theme.
 	Theme string `json:"theme,omitempty"`
 
+	// GUI, if true, shows the graphical command panel by default. Users
+	// can change it with "set gui".
+	GUI bool `json:"gui,omitempty"`
+
 	// JumpHosts is a comma-separated list of default jump hosts to use when
 	// connecting to a target that is not a configured endpoint.
 	JumpHosts string `json:"jumpHosts,omitempty"`

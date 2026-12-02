@@ -25,6 +25,7 @@
 
 import './wasm_exec.js';
 import { Terminal, FitAddon } from './xterm.mjs';
+import { GuiPanel } from './gui.mjs';
 
 function isTest() {
   return window.location.pathname.indexOf('tests.html') !== -1;
@@ -168,6 +169,11 @@ export class TabManager {
     this.count = 1;
     this.screens = {};
 
+    // The optional command panel, shown over the terminals. It is only
+    // available when the selected tab's state says so.
+    this.gui = new GuiPanel();
+    this.parent.after(this.gui.element);
+
     this.init();
   }
 
@@ -188,6 +194,7 @@ export class TabManager {
     }
     this.screens[id].terminalManager.getTerm().focus();
     document.querySelector('head title').textContent = this.screens[id].title;
+    this.gui.setScreen(this.screens[id]);
   }
 
   async addScreen() {
@@ -196,10 +203,11 @@ export class TabManager {
       this.buttons.className = 'buttons';
       this.buttons.style = 'position: fixed; top: 0; right: 0; z-index: 1000; opacity: 0.2;';
       this.parent.appendChild(this.buttons);
-      const b = document.createElement('button');
-      b.addEventListener('click', () => this.addScreen());
-      b.textContent = '➕';
-      this.buttons.appendChild(b);
+      this.addButton = document.createElement('button');
+      this.addButton.addEventListener('click', () => this.addScreen());
+      this.addButton.textContent = '➕';
+      this.buttons.appendChild(this.addButton);
+      this.buttons.appendChild(this.gui.toggleButton);
       this.buttons.addEventListener('mouseenter', () => {
         this.buttons.style.opacity = 1;
       });
@@ -222,7 +230,7 @@ export class TabManager {
       this.selectScreen(b.id);
     });
     b.textContent = '' + id;
-    this.buttons.insertBefore(b, this.buttons.lastChild);
+    this.buttons.insertBefore(b, this.addButton);
 
     this.screens[b.id] = { e, b };
     this.screens[b.id].title = 'sshterm';
@@ -261,17 +269,30 @@ export class TabManager {
 
     const app = await window.sshApp.start(cfg);
     this.screens[b.id].close = app.close;
+    if (typeof app.onChange === 'function') {
+      const screen = this.screens[b.id];
+      screen.app = app;
+      screen.term = term;
+      screen.unsubscribe = app.onChange(state => {
+        screen.state = state;
+        if (screen.selected) this.gui.setScreen(screen);
+      });
+    }
 
     app.done
       .then(done => {
+        this.screens[b.id].unsubscribe?.();
         terminalManager.cleanup(done);
         if (isTest()) return;
         const wasSelected = this.screens[b.id].selected;
         delete this.screens[b.id];
         this.parent.removeChild(e);
         this.buttons.removeChild(b);
-        if (wasSelected && this.buttons.firstChild.id in this.screens) {
-          this.selectScreen(this.buttons.firstChild.id);
+        const first = Object.keys(this.screens)[0];
+        if (wasSelected && first) {
+          this.selectScreen(first);
+        } else if (!first) {
+          this.gui.setScreen(null);
         }
       })
       .catch(e => {
