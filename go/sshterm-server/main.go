@@ -73,7 +73,7 @@ func (f *stringListFlag) Set(value string) error {
 	for _, part := range strings.Split(value, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			return fmt.Errorf("invalid trusted proxy %q", value)
+			return fmt.Errorf("invalid empty entry in %q", value)
 		}
 		*f = append(*f, part)
 	}
@@ -92,10 +92,12 @@ func main() {
 		versionFlag    = flag.Bool("v", false, "Show the version.")
 		endpoints      endpointFlags
 		trustedProxies stringListFlag
+		jumpProxyProto stringListFlag
 	)
 	flag.Var(&endpoints, "ep", "SSH endpoint in the form name=host[:port] (repeatable).")
 	flag.Var(&endpoints, "endpoint", "Alias for -ep.")
 	flag.Var(&trustedProxies, "trusted-proxies", "Comma-separated list of trusted proxy IPs or CIDRs for X-Forwarded-For (repeatable).")
+	flag.Var(&jumpProxyProto, "jump-proxy-protocol", "Comma-separated list of proxy IPs or CIDRs in front of --jump-addr. When set, all --jump-addr connections must come from them and use the PROXY protocol (repeatable).")
 	flag.Parse()
 
 	if *versionFlag {
@@ -112,6 +114,7 @@ func main() {
 		AuthorizedKeysFile: *authorizedKeys,
 		HostKeyFile:        *hostKey,
 		JumpAddr:           *jumpAddr,
+		JumpProxyProtocol:  jumpProxyProto,
 		TrustedProxies:     trustedProxies,
 		Endpoints:          endpoints,
 	})
