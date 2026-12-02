@@ -245,36 +245,63 @@ func TestValidateJumpProxyHeaderAndRemoteAddr(t *testing.T) {
 	if err := validateJumpProxyHeader(tcpHdr); err != nil {
 		t.Errorf("validateJumpProxyHeader(TCPv4) = %v, want nil", err)
 	}
+	udp4Hdr := proxyproto.HeaderProxyFromAddrs(
+		2,
+		&net.UDPAddr{IP: net.ParseIP("198.51.100.42"), Port: 44444},
+		&net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2222},
+	)
+	if err := validateJumpProxyHeader(udp4Hdr); err != nil {
+		t.Errorf("validateJumpProxyHeader(UDPv4) = %v, want nil", err)
+	}
+	udp6Hdr := proxyproto.HeaderProxyFromAddrs(
+		2,
+		&net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 44444},
+		&net.UDPAddr{IP: net.ParseIP("::1"), Port: 2222},
+	)
+	if err := validateJumpProxyHeader(udp6Hdr); err != nil {
+		t.Errorf("validateJumpProxyHeader(UDPv6) = %v, want nil", err)
+	}
 	if err := validateJumpProxyHeader(&proxyproto.Header{Command: proxyproto.LOCAL, TransportProtocol: proxyproto.UNSPEC}); err != nil {
 		t.Errorf("validateJumpProxyHeader(LOCAL) = %v, want nil", err)
+	}
+
+	unixAddr := &net.UnixAddr{Net: "unix", Name: "198.51.100.42"}
+	if ip := extractAddrIP(unixAddr); ip != nil {
+		t.Errorf("extractAddrIP(UnixAddr) = %v, want nil", ip)
 	}
 
 	unixHdr := &proxyproto.Header{
 		Version:           2,
 		Command:           proxyproto.PROXY,
 		TransportProtocol: proxyproto.UnixStream,
-		SourceAddr:        &net.UnixAddr{Net: "unix", Name: "198.51.100.42"},
+		SourceAddr:        unixAddr,
 		DestinationAddr:   &net.UnixAddr{Net: "unix", Name: "/tmp/dst.sock"},
 	}
 	if err := validateJumpProxyHeader(unixHdr); err == nil {
 		t.Error("validateJumpProxyHeader(UnixStream) = nil, want error")
 	}
 
-	hdrBytes, err := unixHdr.Format()
-	if err != nil {
-		t.Fatal(err)
+	readRemoteAddr := func(hdr *proxyproto.Header) net.Addr {
+		hdrBytes, err := hdr.Format()
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, server := net.Pipe()
+		defer client.Close()
+		go func() {
+			_, _ = client.Write(hdrBytes)
+		}()
+		pConn := proxyproto.NewConn(server, proxyproto.WithPolicy(proxyproto.USE))
+		jConn := newJumpTCPConn(pConn)
+		defer jConn.Close()
+		return jConn.RemoteAddr()
 	}
-	client, server := net.Pipe()
-	defer client.Close()
-	go func() {
-		_, _ = client.Write(hdrBytes)
-	}()
-	pConn := proxyproto.NewConn(server, proxyproto.WithPolicy(proxyproto.USE))
-	jConn := newJumpTCPConn(pConn)
-	defer jConn.Close()
-	got := jConn.RemoteAddr()
-	if _, ok := got.(*unknownClientAddr); !ok {
-		t.Errorf("RemoteAddr() = %T (%v), want *unknownClientAddr", got, got)
+
+	if got := readRemoteAddr(udp4Hdr); !checkSourceAddress("198.51.100.0/24", got) {
+		t.Errorf("UDPv4 RemoteAddr() = %T (%v), expected it to match 198.51.100.0/24", got, got)
+	}
+	if got := readRemoteAddr(unixHdr); func() bool { _, ok := got.(*unknownClientAddr); return !ok }() {
+		t.Errorf("UnixStream RemoteAddr() = %T (%v), want *unknownClientAddr", got, got)
 	}
 }
 

@@ -731,14 +731,19 @@ func extractAddrIP(addr net.Addr) net.IP {
 	if addr == nil {
 		return nil
 	}
-	if _, ok := addr.(*unknownClientAddr); ok {
+	switch a := addr.(type) {
+	case *unknownClientAddr, *net.UnixAddr:
 		return nil
-	}
-	if tcpAddr, ok := addr.(*net.TCPAddr); ok {
-		if tcpAddr == nil {
+	case *net.TCPAddr:
+		if a == nil {
 			return nil
 		}
-		return tcpAddr.IP
+		return a.IP
+	case *net.UDPAddr:
+		if a == nil {
+			return nil
+		}
+		return a.IP
 	}
 	host, _, err := net.SplitHostPort(addr.String())
 	if err != nil {
@@ -1247,10 +1252,14 @@ func validateJumpProxyHeader(hdr *proxyproto.Header) error {
 	if hdr == nil || hdr.Command.IsLocal() {
 		return nil
 	}
-	if hdr.TransportProtocol != proxyproto.TCPv4 && hdr.TransportProtocol != proxyproto.TCPv6 {
+	// Accept IPv4/IPv6 TCP and UDP headers; a QUIC/HTTP3 proxy (e.g. tlsproxy)
+	// uses UDPv4/UDPv6 when forwarding a client's QUIC connection over TCP.
+	switch hdr.TransportProtocol {
+	case proxyproto.TCPv4, proxyproto.TCPv6, proxyproto.UDPv4, proxyproto.UDPv6:
+		return nil
+	default:
 		return fmt.Errorf("unsupported PROXY protocol transport: %#x", byte(hdr.TransportProtocol))
 	}
-	return nil
 }
 
 // jumpTCPConn wraps a --jump-addr connection to report the PROXY protocol
@@ -1266,19 +1275,26 @@ func newJumpTCPConn(c net.Conn) *jumpTCPConn {
 
 // RemoteAddr returns the client address used for logging and certificate
 // source-address checks. For connections accepted through
-// --jump-proxy-protocol, only the TCP source address of the PROXY header is
-// used. When the header is missing or invalid (the connection then fails), or
-// is a LOCAL/UNKNOWN header or one without a TCP source address, the client
-// address is unknown and never matches source-address, rather than falling
-// back to the proxy's own address.
+// --jump-proxy-protocol, only an IP source address (*net.TCPAddr or
+// *net.UDPAddr) from the PROXY header is used. When the header is missing or
+// invalid (the connection then fails), or is a LOCAL/UNKNOWN header or one
+// without an IP source address, the client address is unknown and never matches
+// source-address, rather than falling back to the proxy's own address.
 func (c *jumpTCPConn) RemoteAddr() net.Addr {
 	if pConn, ok := c.Conn.(*proxyproto.Conn); ok {
 		hdr := pConn.ProxyHeader()
 		if hdr == nil || hdr.Command.IsLocal() {
 			return &unknownClientAddr{via: pConn.Raw().RemoteAddr()}
 		}
-		if src, ok := hdr.SourceAddr.(*net.TCPAddr); ok {
-			return src
+		switch src := hdr.SourceAddr.(type) {
+		case *net.TCPAddr:
+			if src != nil {
+				return src
+			}
+		case *net.UDPAddr:
+			if src != nil {
+				return src
+			}
 		}
 		return &unknownClientAddr{via: pConn.Raw().RemoteAddr()}
 	}

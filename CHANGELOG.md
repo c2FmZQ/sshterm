@@ -1,5 +1,11 @@
 # SSH Term Release Notes
 
+## next
+
+### :wrench: Bug fixes
+
+* Allow `UDPv4` and `UDPv6` PROXY protocol v2 headers in `sshterm-server` `--jump-proxy-protocol` so proxies forwarding QUIC connections (such as `tlsproxy`) are accepted and preserve the client IP.
+
 ## v0.14.0
 
 ### :star2: New features
