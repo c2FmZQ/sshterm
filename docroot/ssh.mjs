@@ -136,13 +136,19 @@ class TerminalManager {
     }
   }
 
-  cleanup(result) {
+  // cleanup releases the terminal when the app is done. With keepTerminal,
+  // the terminal stays on the page, without input, e.g. to show an error.
+  cleanup(result, { keepTerminal = false } = {}) {
     this.term.element.removeEventListener('contextmenu', this.contextmenuHandler);
     this.term.element.removeEventListener('mousedown', this.mousedownHandler);
     this.term.element.removeEventListener('paste', this.pasteHandler, true);
     window.removeEventListener('resize', this.resizeHandler);
-    for (let i = 0; i < this.disposables.length; i++) {
-      this.disposables[i].dispose();
+    for (const d of this.disposables) {
+      if (keepTerminal && d === this.term) continue;
+      d.dispose();
+    }
+    if (keepTerminal) {
+      this.term.options.disableStdin = true;
     }
     if (isTest()) {
       window.sshApp.exited = result;
@@ -267,7 +273,30 @@ export class TabManager {
       });
     cfg.term = term;
 
-    const app = await window.sshApp.start(cfg);
+    // fail shows the error of an app that failed. The tab stays, with the
+    // error in its terminal.
+    const fail = err => {
+      console.log('SSH ERROR', err);
+      const screen = this.screens[b.id];
+      screen.unsubscribe?.();
+      screen.unsubscribePrompt?.();
+      // The panel can't use the app anymore.
+      delete screen.app;
+      delete screen.state;
+      if (screen.selected) this.gui.setScreen(screen);
+      const msg = String(err?.message ?? err);
+      // Without the control characters, the error can't change the terminal.
+      term.writeln('\x1b[31m' + msg.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ') + '\x1b[0m');
+      terminalManager.cleanup(msg, { keepTerminal: true });
+    };
+
+    let app;
+    try {
+      app = await window.sshApp.start(cfg);
+    } catch (err) {
+      fail(err);
+      return;
+    }
     this.screens[b.id].close = app.close;
     // The app of the wasm tests has no GUI bridge.
     if (app.onChange) {
@@ -303,11 +332,7 @@ export class TabManager {
           this.gui.setScreen(null);
         }
       })
-      .catch(e => {
-        console.log('SSH ERROR', e);
-        term.writeln(e.message);
-        terminalManager.cleanup(e.message);
-      });
+      .catch(fail);
   }
 
   _showMessage(element, text) {

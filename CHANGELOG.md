@@ -8,6 +8,7 @@
 
 ### :wrench: Bug fixes
 
+* Show the error in the terminal when the app fails to start or stops with an error. The terminal was removed, and the error with it.
 * Allow `UDPv4` and `UDPv6` PROXY protocol v2 headers in `sshterm-server` `--jump-proxy-protocol` so proxies forwarding QUIC connections (such as `tlsproxy`) are accepted and preserve the client IP.
 
 ## v0.14.0
