@@ -68,10 +68,12 @@
   }
 }
 
-/* The toggle button is next to the tab buttons. Its label is a blank space
- * as wide as a digit, so that it has the same size as the tab buttons. The
- * SVG icon is centered over it. */
-.sshterm-gui-toggle {
+/* The icon buttons, the new tab button and the panel's toggle button, are
+ * next to the tab buttons. Their label is a blank space as wide as a digit,
+ * so that they have the same size as the tab buttons. The SVG icon is
+ * centered over it. An SVG looks the same everywhere, unlike an emoji, which
+ * depends on the fonts. */
+.sshterm-icon-button {
   position: relative;
 }
 
@@ -79,7 +81,7 @@
   display: none;
 }
 
-.sshterm-gui-toggle svg {
+.sshterm-icon-button svg {
   position: absolute;
   left: 50%;
   top: 50%;

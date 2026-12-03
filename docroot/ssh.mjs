@@ -25,7 +25,7 @@
 
 import './wasm_exec.js';
 import { Terminal, FitAddon } from './xterm.mjs';
-import { GuiPanel } from './gui.mjs';
+import { GuiPanel, iconButton } from './gui.mjs';
 
 function isTest() {
   return window.location.pathname.indexOf('tests.html') !== -1;
@@ -209,9 +209,7 @@ export class TabManager {
       this.buttons.className = 'buttons';
       this.buttons.style = 'position: fixed; top: 0; right: 0; z-index: 1000; opacity: 0.2;';
       this.parent.appendChild(this.buttons);
-      this.addButton = document.createElement('button');
-      this.addButton.addEventListener('click', () => this.addScreen());
-      this.addButton.textContent = '➕';
+      this.addButton = iconButton('plus', 'New tab', { onclick: () => this.addScreen() });
       this.buttons.appendChild(this.addButton);
       this.buttons.appendChild(this.gui.toggleButton);
       this.buttons.addEventListener('mouseenter', () => {

@@ -63,21 +63,41 @@ function append(e, children) {
   }
 }
 
-// menuIcon returns an SVG "hamburger" icon drawn with the current text color.
-function menuIcon() {
+// icon returns an SVG icon, the path d in a 16x16 box, drawn with the current
+// text color.
+function icon(d) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
   const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'M2 3.5h12M2 8h12M2 12.5h12');
+  path.setAttribute('d', d);
   path.setAttribute('stroke', 'currentColor');
   path.setAttribute('stroke-width', '2');
   path.setAttribute('stroke-linecap', 'round');
   path.setAttribute('fill', 'none');
   svg.appendChild(path);
   return svg;
+}
+
+// iconButton returns a button that goes with the tab buttons, with an icon,
+// 'menu' or 'plus', and a label for screen readers and tooltips. See
+// .sshterm-icon-button in gui.css.
+export function iconButton(name, label, { class: cls, ...props } = {}) {
+  const paths = {
+    menu: 'M2 3.5h12M2 8h12M2 12.5h12',
+    plus: 'M8 2.5v11M2.5 8h11',
+  };
+  const b = h('button', {
+    type: 'button',
+    class: cls ? 'sshterm-icon-button ' + cls : 'sshterm-icon-button',
+    title: label,
+    'aria-label': label,
+    ...props,
+  }, '\u2007', icon(paths[name]));
+  b.style.fontFamily = 'monospace';
+  return b;
 }
 
 function clear(e) {
@@ -277,18 +297,12 @@ export class GuiPanel {
         if (e.key === 'Escape') this.setOpen(false);
       },
     });
-    // The toggle button goes with the tab buttons, and has the same size: it
-    // uses the same font, and a blank label as wide as a digit. The SVG icon
-    // is drawn over the label.
-    this.toggleButton = h('button', {
-      type: 'button',
+    // The toggle button goes with the tab buttons.
+    this.toggleButton = iconButton('menu', 'Command panel', {
       class: 'sshterm-gui-toggle',
-      title: 'Command panel',
-      'aria-label': 'Command panel',
       hidden: true,
       onclick: () => this.setOpen(!this.open),
-    }, '\u2007', menuIcon());
-    this.toggleButton.style.fontFamily = 'monospace';
+    });
     this.build();
   }
 

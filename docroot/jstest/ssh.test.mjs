@@ -115,7 +115,7 @@ function tabs(t, apps) {
 }
 
 function tabLabels(tm) {
-  return [...tm.buttons.children].map(b => (b === tm.gui.toggleButton ? 'gui' : b.textContent));
+  return [...tm.buttons.children].map(b => (b === tm.gui.toggleButton ? 'gui' : b === tm.addButton ? 'add' : b.textContent));
 }
 
 function selected(tm) {
@@ -135,16 +135,16 @@ test('TabManager opens a tab', async t => {
   const { tm, parent } = tabs(t, apps);
   await waitFor(() => apps.length === 1, 'the app');
   assert.equal(typeof apps[0].cfg.term?.writeln, 'function', 'the config has no terminal');
-  assert.deepEqual(tabLabels(tm), ['1', '➕', 'gui']);
+  assert.deepEqual(tabLabels(tm), ['1', 'add', 'gui']);
   assert.deepEqual(selected(tm), ['button-1']);
   assert.equal(parent.nextSibling, tm.gui.element, 'the panel is not after the terminals');
   assert.ok(parent.querySelector('#screen-1 .xterm'), 'no terminal');
   // The panel is hidden until the app reports its state.
   assert.ok(tm.gui.toggleButton.hidden, 'toggle');
 
-  button(tm.buttons, '➕').click();
+  tm.addButton.click();
   await waitFor(() => apps.length === 2, 'the second app');
-  assert.deepEqual(tabLabels(tm), ['1', '2', '➕', 'gui']);
+  assert.deepEqual(tabLabels(tm), ['1', '2', 'add', 'gui']);
   assert.deepEqual(selected(tm), ['button-2']);
   button(tm.buttons, '1').click();
   assert.deepEqual(selected(tm), ['button-1']);
@@ -165,7 +165,7 @@ test('TabManager shows the state of the selected tab in the panel', async t => {
   assert.ok(!gui.element.hidden, 'panel');
   assert.equal(version(), 'one');
 
-  button(tm.buttons, '➕').click();
+  tm.addButton.click();
   await waitFor(() => apps[1]?.change, 'the second listener');
   assert.ok(gui.toggleButton.hidden, 'toggle before the state of tab 2');
   apps[1].change(state({ version: 'two' }));
@@ -188,7 +188,7 @@ test('TabManager shows the prompts over the tab of the command', async t => {
   const apps = fakeApps(t);
   const { tm } = tabs(t, apps);
   await waitFor(() => apps[0]?.prompt, 'the prompt handler');
-  button(tm.buttons, '➕').click();
+  tm.addButton.click();
   await waitFor(() => apps[1]?.prompt, 'the second prompt handler');
   assert.deepEqual(selected(tm), ['button-2']);
 
@@ -205,7 +205,7 @@ test('TabManager opens the panel with the shortcut of the selected tab', async t
   const apps = fakeApps(t);
   const { tm } = tabs(t, apps);
   await waitFor(() => apps[0]?.open, 'the open handler');
-  button(tm.buttons, '➕').click();
+  tm.addButton.click();
   await waitFor(() => apps[1]?.open, 'the second open handler');
   for (const app of apps) app.change(state());
   assert.ok(tm.gui.element.hidden, 'panel');
@@ -224,7 +224,7 @@ test('TabManager closes the tab when the app exits', async t => {
   const { tm, parent } = tabs(t, apps);
   await waitFor(() => apps.length === 1, 'the app');
   for (let i = 2; i <= 3; i++) {
-    button(tm.buttons, '➕').click();
+    tm.addButton.click();
     await waitFor(() => apps.length === i, 'the app');
   }
   for (const app of apps) app.change(state());
@@ -234,7 +234,7 @@ test('TabManager closes the tab when the app exits', async t => {
   apps[2].finish('exited');
   await waitFor(() => !tm.screens['button-3'], 'tab 3 closed');
   assert.equal(apps[2].unsubscribed, 3, 'the listeners were not removed');
-  assert.deepEqual(tabLabels(tm), ['1', '2', '➕', 'gui']);
+  assert.deepEqual(tabLabels(tm), ['1', '2', 'add', 'gui']);
   assert.equal(parent.querySelector('#screen-3'), null, 'the terminal was not removed');
   assert.deepEqual(selected(tm), ['button-2']);
 
@@ -247,7 +247,7 @@ test('TabManager closes the tab when the app exits', async t => {
   // The last tab.
   apps[0].finish('exited');
   await waitFor(() => !tm.screens['button-1'], 'tab 1 closed');
-  assert.deepEqual(tabLabels(tm), ['➕', 'gui']);
+  assert.deepEqual(tabLabels(tm), ['add', 'gui']);
   assert.equal(tm.gui.screen, null);
   assert.ok(tm.gui.toggleButton.hidden, 'toggle');
   assert.ok(tm.gui.element.hidden, 'panel');
@@ -289,7 +289,7 @@ for (const [name, opts] of [
     if (opts.fail) assert.equal(apps[0].unsubscribed, 3, 'the listeners were not removed');
 
     // The other tabs still work.
-    button(tm.buttons, '➕').click();
+    tm.addButton.click();
     await waitFor(() => apps.length === 2, 'the second app');
     assert.deepEqual(selected(tm), ['button-2']);
   });
@@ -314,7 +314,7 @@ test('TabManager shows the title and the bell', async t => {
   assert.equal(tm.screens['button-1'].title, 'x'.repeat(128) + '…');
 
   // The title of another tab doesn't change the page's title.
-  button(tm.buttons, '➕').click();
+  tm.addButton.click();
   await waitFor(() => apps.length === 2, 'the second app');
   assert.equal(document.title, 'sshterm');
   term.write('\x1b]0;background\x07');
