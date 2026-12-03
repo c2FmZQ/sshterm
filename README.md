@@ -318,7 +318,7 @@ For this to work, you only need a configured endpoint for the *first* jump host.
 
 The optional command panel, turned on with `set gui on` (or `"gui": true` in `config.json`), shows the keys, agent, endpoints, known hosts, and certificate authorities, with menus and dialogs to manage them, and a form to start `ssh` and `sftp` connections. Open it with the ☰ button next to the tab buttons. It appears over the terminal, and closes when you click ×, press Escape, or run a command.
 
-The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. Commands that need more input, e.g. a passphrase or a confirmation, ask for it in the terminal. The panel is disabled while a command or a session is running in the current tab.
+The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. When a command that the panel started needs more input, e.g. a passphrase, a confirmation, or whether to trust a host key, it asks in a dialog. The questions and answers are also shown in the terminal, except secrets. Commands that you type always ask in the terminal. The panel is disabled while a command or a session is running in the current tab.
 
 ### Command Reference
 

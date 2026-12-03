@@ -27,10 +27,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/c2FmZQ/sshterm/internal/app"
+	"github.com/c2FmZQ/sshterm/internal/terminal"
 )
 
 // execAsync calls a.Exec in the background, because commands may need the
@@ -187,4 +189,161 @@ func TestGUIExec(t *testing.T) {
 	if err := a.Exec(context.Background(), []string{"keys", "list"}); !errors.Is(err, app.ErrBusy) {
 		t.Errorf("Exec() after exit = %v, want ErrBusy", err)
 	}
+}
+
+// fakePrompts answers the prompts of the commands that Exec runs, like the
+// dialogs of the GUI.
+type fakePrompts struct {
+	mu       sync.Mutex
+	requests []terminal.PromptRequest
+	answers  []*string
+}
+
+// answer queues answers. A nil answer cancels the prompt.
+func (p *fakePrompts) answer(answers ...*string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.answers = append(p.answers, answers...)
+}
+
+func (p *fakePrompts) handle(req terminal.PromptRequest) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, req)
+	if len(p.answers) == 0 {
+		return "", false
+	}
+	a := p.answers[0]
+	p.answers = p.answers[1:]
+	if a == nil {
+		return "", false
+	}
+	return *a, true
+}
+
+// take returns the requests since the last call.
+func (p *fakePrompts) take() []terminal.PromptRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r := p.requests
+	p.requests = nil
+	return r
+}
+
+func str(s string) *string {
+	return &s
+}
+
+func TestGUIPrompts(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	prompts := &fakePrompts{}
+	a.SetGUIPromptHandler(prompts.handle)
+
+	script(t, []line{{Expect: prompt}})
+	waitReady(t, a)
+
+	// Confirm.
+	terminalIO.Reset()
+	prompts.answer(str("yes"))
+	if err := waitExec(t, execAsync(a, "db", "wipe")); err != nil {
+		t.Fatalf("Exec(db wipe) = %v", err)
+	}
+	script(t, []line{{Expect: `Continue\?  \[y/N\] y\r\n`}})
+	if got := prompts.take(); len(got) != 1 || got[0].Kind != terminal.PromptConfirm || got[0].Message != "You are about to WIPE the database." || got[0].Question != "Continue?" || got[0].Default != "no" {
+		t.Errorf("requests = %+v", got)
+	}
+	waitReady(t, a)
+
+	// Passwords are not shown in the terminal.
+	terminalIO.Reset()
+	prompts.answer(str("s3cr3t"), str("s3cr3t"))
+	if err := waitExec(t, execAsync(a, "keys", "generate", "k1")); err != nil {
+		t.Fatalf("Exec(keys generate) = %v", err)
+	}
+	m := script1(t, `(?s)Enter a passphrase for the private key: \r\nRe-enter the same passphrase: \r\n.*added`)
+	if strings.Contains(m, "s3cr3t") {
+		t.Errorf("The passphrase is in the terminal: %q", m)
+	}
+	if got := prompts.take(); len(got) != 2 || got[0].Kind != terminal.PromptPassword || got[0].Question != "Enter a passphrase for the private key" {
+		t.Errorf("requests = %+v", got)
+	}
+	waitReady(t, a)
+
+	// Canceled confirmation.
+	prompts.answer(nil)
+	if err := waitExec(t, execAsync(a, "keys", "delete", "k1")); err == nil || err.Error() != "aborted" {
+		t.Errorf("Exec(keys delete) = %v, want aborted", err)
+	}
+	prompts.take()
+	if keys := a.State().Keys; len(keys) != 1 {
+		t.Errorf("Keys = %+v, want k1", keys)
+	}
+	waitReady(t, a)
+
+	// Canceled password.
+	terminalIO.Reset()
+	prompts.answer(nil)
+	if err := waitExec(t, execAsync(a, "keys", "change-pass", "k1")); !errors.Is(err, context.Canceled) {
+		t.Errorf("Exec(keys change-pass) = %v, want canceled", err)
+	}
+	script(t, []line{{Expect: `Enter the passphrase for k1: \^C\r\n.*Aborted`}})
+	prompts.take()
+	waitReady(t, a)
+
+	// The commands that the user types use the terminal.
+	script(t, []line{
+		{Type: "keys delete k1\n", Expect: `Continue\?`},
+		{Type: "y\n", Expect: prompt},
+	})
+	if got := prompts.take(); len(got) != 0 {
+		t.Errorf("requests = %+v, want none", got)
+	}
+	waitReady(t, a)
+
+	// Choice, and keyboard-interactive password.
+	if err := waitExec(t, execAsync(a, "ep", "add", "test-server", "websocket")); err != nil {
+		t.Fatalf("Exec(ep add) = %v", err)
+	}
+	waitReady(t, a)
+	terminalIO.Reset()
+	prompts.answer(str("3"), str("password"))
+	if err := waitExec(t, execAsync(a, "ssh", "testuser@test-server", "foo bar")); err != nil {
+		t.Fatalf("Exec(ssh) = %v", err)
+	}
+	script(t, []line{{Expect: `(?s)Host key for test-server is not trusted.* 1- Abort the connection \(default\)\r\n.*Choice> 3\r\n.*exec: foo bar`}})
+	got := prompts.take()
+	if len(got) != 2 {
+		t.Fatalf("requests = %+v", got)
+	}
+	if c := got[0]; c.Kind != terminal.PromptChoice || !strings.HasPrefix(c.Message, "Host key for test-server is not trusted") || c.Default != "1" || len(c.Options) != 3 || c.Options[2].Label != "Continue, and trust this host key in the future." {
+		t.Errorf("choice request = %+v", c)
+	}
+	if p := got[1]; p.Kind != terminal.PromptPassword || p.Question != "[test-server] Password" {
+		t.Errorf("password request = %+v", p)
+	}
+	if hosts := a.State().Hosts; len(hosts) != 1 || hosts[0].Name != "test-server" {
+		t.Errorf("Hosts = %+v", hosts)
+	}
+
+	script(t, []line{{Wait: time.Second, Type: "\n\n"}, {Expect: prompt}, {Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+// script1 waits for the terminal output to match re, and returns the match.
+func script1(t *testing.T, re string) string {
+	t.Helper()
+	var out string
+	script(t, []line{{Expect: re, Do: func(m []string) { out = m[0] }}})
+	return out
 }

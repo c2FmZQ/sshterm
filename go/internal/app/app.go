@@ -171,9 +171,11 @@ type App struct {
 
 	// cmdMu is held while a command runs.
 	cmdMu sync.Mutex
-	// execMu protects execReq, the command that Exec is waiting for.
-	execMu  sync.Mutex
-	execReq *execRequest
+	// execMu protects execReq, the command that Exec is waiting for, and
+	// guiPrompt, which answers the prompts of the commands that Exec runs.
+	execMu    sync.Mutex
+	execReq   *execRequest
+	guiPrompt terminal.PromptHandler
 	// listeners are notified when the state changes. See OnChange.
 	listenersMu   sync.Mutex
 	listeners     map[int]func(GUIState)
@@ -484,7 +486,13 @@ func (a *App) Run() error {
 			return err
 		}
 		a.cmdMu.Lock()
+		if req != nil {
+			// The prompts of the commands that the GUI runs are
+			// shown in dialogs, if the GUI can show them.
+			t.SetPromptHandler(a.guiPromptHandler())
+		}
 		cmdErr := a.runCommandLine(line, shortcuts, commandMap)
+		t.SetPromptHandler(nil)
 		a.cmdMu.Unlock()
 		exit := errors.Is(cmdErr, errExit)
 		if exit {

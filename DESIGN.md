@@ -51,7 +51,7 @@ graph TD
     style D fill:#f0e6d4
 ```
 
-The optional graphical command panel (`docroot/gui.mjs`) is another way to type commands. It reads a snapshot of the app's state (keys, endpoints, agent, etc., never private key material) that the Go app pushes when it changes, and it runs CLI commands by injecting them at the command prompt, where they are echoed and added to the history like typed commands. Injected input is only read by the main command prompt, never by a command's own prompts or by a remote session. The CLI remains the only implementation of every operation.
+The optional graphical command panel (`docroot/gui.mjs`) is another way to type commands. It reads a snapshot of the app's state (keys, endpoints, agent, etc., never private key material) that the Go app pushes when it changes, and it runs CLI commands by injecting them at the command prompt, where they are echoed and added to the history like typed commands. Injected input is only read by the main command prompt, never by a command's own prompts or by a remote session. The prompts of the commands that the panel runs (passphrases, confirmations, host key choices) are answered in dialogs, through a prompt handler of the terminal, until a session starts; the questions and the non-secret answers are still shown in the terminal. The CLI remains the only implementation of every operation.
 
 The data flow is as follows:
 1.  The user interacts with the xterm.js terminal in the browser.

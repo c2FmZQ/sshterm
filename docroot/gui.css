@@ -348,8 +348,36 @@
   margin: 0 0 0.75em;
 }
 
+.sshterm-gui-dialog.wide {
+  width: min(640px, 92vw);
+}
+
 .sshterm-gui-dialog .message {
   margin: 0.5em 0;
+  white-space: pre-wrap;
+}
+
+.sshterm-gui-dialog pre.message {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8em;
+  max-height: 50vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background-color: var(--input-bg);
+}
+
+.sshterm-gui-dialog .choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4em;
+  margin-top: 1em;
+}
+
+.sshterm-gui-dialog .choices button {
+  text-align: left;
 }
 
 .sshterm-gui-dialog .help {

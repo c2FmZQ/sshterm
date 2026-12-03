@@ -94,19 +94,23 @@ function newId(prefix) {
 // checkbox, or message. A field may also have a value, options (for select,
 // as [value, label] pairs), placeholder, required, help, suggestions (for
 // text, a list of values), and visible, a function of the current values that
-// returns whether the field is shown.
-export function formDialog({ title, fields, submit = 'OK', theme = 'dark', danger = false }) {
+// returns whether the field is shown. A field without a label should have an
+// ariaLabel. A message has a text, and pre: true to keep its formatting.
+//
+// The labels of the buttons are submit and cancel. focus is the button that
+// has the focus, 'submit' or 'cancel', if not the first field.
+export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', focus, theme = 'dark', danger = false, wide = false }) {
   return new Promise(resolve => {
     const inputs = {};
     const rows = [];
     const form = h('form', { method: 'dialog' });
-    const dialog = h('dialog', { class: 'sshterm-gui-dialog', 'data-theme': theme, 'aria-label': title });
+    const dialog = h('dialog', { class: wide ? 'sshterm-gui-dialog wide' : 'sshterm-gui-dialog', 'data-theme': theme, 'aria-label': title });
     dialog.appendChild(form);
     form.appendChild(h('h2', {}, title));
 
     for (const f of fields) {
       if (f.type === 'message') {
-        form.appendChild(h('p', { class: 'message' }, f.text));
+        form.appendChild(h(f.pre ? 'pre' : 'p', { class: 'message' }, f.text));
         continue;
       }
       const id = newId('field');
@@ -127,6 +131,7 @@ export function formDialog({ title, fields, submit = 'OK', theme = 'dark', dange
           value: f.value ?? '',
           placeholder: f.placeholder,
           required: f.required,
+          'aria-label': f.label ? undefined : f.ariaLabel,
           autocomplete: 'off',
           autocapitalize: 'off',
           spellcheck: false,
@@ -138,9 +143,10 @@ export function formDialog({ title, fields, submit = 'OK', theme = 'dark', dange
         }
       }
       inputs[f.name] = input;
+      const label = f.label ? h('label', { htmlFor: id }, f.label) : null;
       const row = f.type === 'checkbox'
-        ? h('div', { class: 'row checkbox' }, input, h('label', { htmlFor: id }, f.label))
-        : h('div', { class: 'row' }, h('label', { htmlFor: id }, f.label), input);
+        ? h('div', { class: 'row checkbox' }, input, label)
+        : h('div', { class: 'row' }, label, input);
       if (f.help) row.appendChild(h('div', { class: 'help' }, f.help));
       rows.push([f, row]);
       form.appendChild(row);
@@ -149,7 +155,14 @@ export function formDialog({ title, fields, submit = 'OK', theme = 'dark', dange
     const values = () => {
       const v = {};
       for (const [name, input] of Object.entries(inputs)) {
-        v[name] = input.type === 'checkbox' ? input.checked : input.value.trim();
+        if (input.type === 'checkbox') {
+          v[name] = input.checked;
+        } else if (input.type === 'password') {
+          // Spaces may be part of a password.
+          v[name] = input.value;
+        } else {
+          v[name] = input.value.trim();
+        }
       }
       return v;
     };
@@ -166,14 +179,48 @@ export function formDialog({ title, fields, submit = 'OK', theme = 'dark', dange
     form.addEventListener('change', updateVisibility);
     updateVisibility();
 
-    const cancel = h('button', { type: 'button', value: 'cancel', onclick: () => dialog.close('cancel') }, 'Cancel');
+    const cancelButton = h('button', { type: 'button', value: 'cancel', onclick: () => dialog.close('cancel') }, cancel);
     const ok = h('button', { type: 'submit', value: 'ok', class: danger ? 'primary danger' : 'primary' }, submit);
-    form.appendChild(h('div', { class: 'buttons' }, cancel, ok));
+    form.appendChild(h('div', { class: 'buttons' }, cancelButton, ok));
+    if (focus === 'cancel') cancelButton.autofocus = true;
+    if (focus === 'submit') ok.autofocus = true;
 
     dialog.addEventListener('close', () => {
       const result = dialog.returnValue === 'ok' ? values() : null;
       dialog.remove();
       resolve(result);
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  });
+}
+
+// choiceDialog shows a modal dialog with a message, and a button for each
+// option. options is a list of {value, label}, and def is the value of the
+// default option. It returns a Promise for the value of the chosen option,
+// or null if the dialog was canceled.
+export function choiceDialog({ title, message, options, def, theme = 'dark' }) {
+  return new Promise(resolve => {
+    const form = h('form', { method: 'dialog' });
+    const dialog = h('dialog', { class: 'sshterm-gui-dialog wide', 'data-theme': theme, 'aria-label': title }, form);
+    form.appendChild(h('h2', {}, title));
+    if (message) {
+      form.appendChild(h('pre', { class: 'message' }, message));
+    }
+    const choices = h('div', { class: 'choices' });
+    for (const o of options) {
+      const b = h('button', { type: 'submit', value: 'option:' + o.value }, o.label);
+      if (o.value === def) {
+        b.classList.add('primary');
+        b.autofocus = true;
+      }
+      choices.appendChild(b);
+    }
+    form.appendChild(choices);
+    dialog.addEventListener('close', () => {
+      const v = dialog.returnValue;
+      dialog.remove();
+      resolve(v.startsWith('option:') ? v.substring(7) : null);
     });
     document.body.appendChild(dialog);
     dialog.showModal();
@@ -269,6 +316,48 @@ export class GuiPanel {
     this.toggleButton.hidden = !gui;
     this.toggleButton.setAttribute('aria-expanded', this.open ? 'true' : 'false');
     this.root.hidden = !this.open;
+  }
+
+  // prompt answers a prompt of a command that the panel started, see
+  // terminal.PromptRequest. It returns a Promise for the answer, or null if
+  // the user canceled.
+  prompt(req) {
+    const theme = this.theme;
+    const message = req.message ? [{ type: 'message', text: req.message }] : [];
+    switch (req.kind) {
+      case 'text':
+      case 'password':
+        return formDialog({
+          title: req.question || 'Input',
+          theme,
+          fields: [...message, { name: 'answer', type: req.kind, ariaLabel: req.question }],
+        }).then(v => (v ? v.answer : null));
+      case 'confirm': {
+        const yes = req.default === 'yes';
+        return formDialog({
+          title: 'Confirm',
+          theme,
+          fields: [...message, { type: 'message', text: req.question }],
+          submit: 'Yes',
+          cancel: 'No',
+          focus: yes ? 'submit' : 'cancel',
+          danger: !yes,
+        }).then(v => (v ? 'yes' : 'no'));
+      }
+      case 'choice': {
+        // The first line of the message is the title.
+        const lines = (req.message || '').split('\n');
+        return choiceDialog({
+          title: lines[0] || 'Choose',
+          message: lines.slice(1).join('\n').trim(),
+          options: req.options || [],
+          def: req.default,
+          theme,
+        });
+      }
+      default:
+        return Promise.resolve(null);
+    }
   }
 
   // run runs a command in the current tab. The terminal gets the focus, so

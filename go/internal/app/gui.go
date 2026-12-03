@@ -45,6 +45,7 @@ import (
 
 	"github.com/c2FmZQ/sshterm/internal/jsutil"
 	"github.com/c2FmZQ/sshterm/internal/shellwords"
+	"github.com/c2FmZQ/sshterm/internal/terminal"
 )
 
 // ErrBusy is returned by Exec when the app is not at the command prompt, e.g.
@@ -164,6 +165,22 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 	case err := <-req.done:
 		return err
 	}
+}
+
+// SetGUIPromptHandler sets the handler that answers the prompts of the
+// commands that Exec runs, e.g. with dialogs, instead of the terminal. The
+// commands that the user types always use the terminal. A nil handler
+// restores the default.
+func (a *App) SetGUIPromptHandler(h terminal.PromptHandler) {
+	a.execMu.Lock()
+	defer a.execMu.Unlock()
+	a.guiPrompt = h
+}
+
+func (a *App) guiPromptHandler() terminal.PromptHandler {
+	a.execMu.Lock()
+	defer a.execMu.Unlock()
+	return a.guiPrompt
 }
 
 // takeExecRequest is called by the command loop after it reads line. It
@@ -344,6 +361,10 @@ func (a *App) State() GUIState {
 //   - state(): returns a Promise for a snapshot of the state, see State.
 //   - onChange(cb): calls cb(state) when the state may have changed. It
 //     returns a function that unregisters cb.
+//   - onPrompt(cb): calls cb(request) to answer the prompts of the commands
+//     that exec runs, see terminal.PromptRequest. cb returns a Promise for
+//     the answer, a string, or null if the user canceled. It returns a
+//     function that unregisters cb.
 func (a *App) GUIBridge() map[string]any {
 	return map[string]any{
 		"exec": js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -385,6 +406,30 @@ func (a *App) GUIBridge() map[string]any {
 			var unregister js.Func
 			unregister = js.FuncOf(func(this js.Value, args []js.Value) any {
 				cancel()
+				unregister.Release()
+				return nil
+			})
+			return unregister
+		}),
+		"onPrompt": js.FuncOf(func(this js.Value, args []js.Value) any {
+			if len(args) != 1 || args[0].Type() != js.TypeFunction {
+				return jsutil.Error.New("onPrompt: expected a function")
+			}
+			cb := args[0]
+			a.SetGUIPromptHandler(func(req terminal.PromptRequest) (string, bool) {
+				b, err := json.Marshal(req)
+				if err != nil {
+					return "", false
+				}
+				v, err := jsutil.Await(cb.Invoke(js.Global().Get("JSON").Call("parse", string(b))))
+				if err != nil || v.Type() != js.TypeString {
+					return "", false
+				}
+				return v.String(), true
+			})
+			var unregister js.Func
+			unregister = js.FuncOf(func(this js.Value, args []js.Value) any {
+				a.SetGUIPromptHandler(nil)
 				unregister.Release()
 				return nil
 			})

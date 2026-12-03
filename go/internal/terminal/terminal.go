@@ -161,6 +161,8 @@ type termWrapper struct {
 	onData      map[int]func(k string) any
 	onDataKeys  []int
 	onDataCount int
+	// promptHandler is protected by mu. See SetPromptHandler.
+	promptHandler PromptHandler
 }
 
 func (t *termWrapper) isClosed() bool {
@@ -392,6 +394,9 @@ func (t *Terminal) SetPrompt(p string) {
 }
 
 func (t *Terminal) Prompt(prompt string) (line string, err error) {
+	if h := t.promptHandler(); h != nil {
+		return t.askHandler(h, PromptText, prompt)
+	}
 	t.Print(prompt)
 	t.SetPrompt("")
 	line, err = t.ReadLine()
@@ -400,12 +405,27 @@ func (t *Terminal) Prompt(prompt string) (line string, err error) {
 }
 
 func (t *Terminal) Confirm(prompt string, defaultYes bool) bool {
+	suffix := " [y/N] "
 	if defaultYes {
-		prompt += " [Y/n] "
-	} else {
-		prompt += " [y/N] "
+		suffix = " [Y/n] "
 	}
-	line, err := t.Prompt(prompt)
+	if h := t.promptHandler(); h != nil {
+		t.Print(prompt + suffix)
+		req := newRequest(PromptConfirm, prompt)
+		req.Default = "no"
+		if defaultYes {
+			req.Default = "yes"
+		}
+		answer, ok := h(req)
+		yes := ok && answer == "yes"
+		if yes {
+			t.Print("y\n")
+		} else {
+			t.Print("n\n")
+		}
+		return yes
+	}
+	line, err := t.Prompt(prompt + suffix)
 	if err != nil {
 		return false
 	}
@@ -457,6 +477,14 @@ func (t *Terminal) DropInjected() bool {
 }
 
 func (t *Terminal) ReadPassword(prompt string) (line string, err error) {
+	if h := t.promptHandler(); h != nil {
+		return t.askHandler(h, PromptPassword, prompt)
+	}
+	// The line editor only redraws the last line of the prompt.
+	if i := strings.LastIndex(prompt, "\n"); i >= 0 {
+		t.Print(prompt[:i+1])
+		prompt = prompt[i+1:]
+	}
 	line, err = t.vt.ReadPassword(prompt)
 	line = strings.TrimRight(line, "\r\n")
 	return
