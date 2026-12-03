@@ -28,6 +28,7 @@ package tests
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -73,7 +74,7 @@ func waitReady(t *testing.T, a *app.App) {
 
 func TestGUIExec(t *testing.T) {
 	cfg := *appConfig
-	cfg.GUI = true
+	cfg.GUI = new(true)
 	a, err := app.New(&cfg)
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
@@ -529,5 +530,56 @@ func TestShortcutsSetting(t *testing.T) {
 	script(t, []line{{Type: "exit\n"}})
 	if err := <-result; err != nil {
 		t.Fatalf("Run(): %v", err)
+	}
+}
+
+// The gui and shortcuts settings are the user's, then the config's, and are
+// on by default.
+func TestSettingsDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  *bool
+		want bool
+		// set is the value that the user sets, after checking want.
+		set string
+	}{
+		{name: "unset", cfg: nil, want: true, set: "off"},
+		{name: "config off", cfg: new(false), want: false, set: "on"},
+		{name: "config on", cfg: new(true), want: true, set: "off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := *appConfig
+			// A new database, without the settings of the other tests.
+			cfg.DBName = fmt.Sprintf("sshtermtest-defaults-%d", time.Now().UnixNano())
+			cfg.GUI = tc.cfg
+			cfg.Shortcuts = tc.cfg
+			a, err := app.New(&cfg)
+			if err != nil {
+				t.Fatalf("app.New: %v", err)
+			}
+			result := make(chan error)
+			go func() {
+				result <- a.Run()
+			}()
+			t.Cleanup(a.Stop)
+
+			script(t, []line{{Expect: prompt}})
+			waitReady(t, a)
+			if s := a.State(); s.GUI != tc.want || s.Shortcuts != tc.want {
+				t.Errorf("GUI = %v, Shortcuts = %v, want %v", s.GUI, s.Shortcuts, tc.want)
+			}
+			script(t, []line{
+				{Type: "set gui " + tc.set + "\n", Expect: "GUI is " + tc.set + "\r\n.*" + prompt},
+				{Type: "set shortcuts " + tc.set + "\n", Expect: "Shortcuts are " + tc.set + "\r\n.*" + prompt},
+			})
+			waitReady(t, a)
+			if s, want := a.State(), tc.set == "on"; s.GUI != want || s.Shortcuts != want {
+				t.Errorf("GUI = %v, Shortcuts = %v after set, want %v", s.GUI, s.Shortcuts, want)
+			}
+			script(t, []line{{Type: "exit\n"}})
+			if err := <-result; err != nil {
+				t.Fatalf("Run(): %v", err)
+			}
+		})
 	}
 }

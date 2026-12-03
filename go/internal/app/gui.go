@@ -133,6 +133,9 @@ type execRequest struct {
 	done chan error
 }
 
+// guiEnabled returns whether the graphical panel is on. The user's setting
+// comes first, then the config's, and it is on by default, except with
+// autoConnect.
 func (a *App) guiEnabled() bool {
 	if a.cfg.AutoConnect != nil {
 		return false
@@ -140,7 +143,10 @@ func (a *App) guiEnabled() bool {
 	if v, ok := a.data.Params["gui"].(bool); ok {
 		return v
 	}
-	return a.cfg.GUI
+	if a.cfg.GUI != nil {
+		return *a.cfg.GUI
+	}
+	return true
 }
 
 // Exec runs a CLI command as if the user typed it at the command prompt: it

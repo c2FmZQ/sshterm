@@ -18,7 +18,7 @@ The core client is written in Go and compiled to WebAssembly (WASM), allowing it
 *   Backup and restore configuration and keys.
 *   Keyboard-interactive authentication.
 *   Persistence of data to browser local storage.
-*   Optional graphical command panel (`set gui on`) with menus and dialogs for most commands.
+*   Graphical command panel with menus and dialogs for most commands. It can be turned off with `set gui off`.
 
 ## Getting Started
 
@@ -183,6 +183,8 @@ Here is an example with explanations of the fields:
 {
 	"persist": false,
 	"theme": "dark",
+	"gui": true,
+	"shortcuts": true,
 	"certificateAuthorities": [{
 		"name": "my_ca_example_com",
 		"publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOO4jC9AcVsCOfapTGboTKOuMbil0Z8jKnt3pb3M8eqi",
@@ -216,7 +218,8 @@ Here is an example with explanations of the fields:
 *   `dbName`: The name of the IndexedDB database to use (defaults to `"sshterm"`).
 *   `persist`: Controls whether settings are saved to the browser's local storage. When `false`, all data is cleared on reload.
 *   `theme`: Sets the visual theme (e.g., "dark", "light", "green").
-*   `gui`: When `true`, shows the graphical command panel by default. Users can still turn it off with `set gui off`.
+*   `gui`: Whether the graphical command panel is on by default (defaults to `true`). Users can still change it with `set gui`.
+*   `shortcuts`: Whether the keyboard shortcuts are on by default (defaults to `true`). Users can still change it with `set shortcuts`.
 *   `jumpHosts`: Default comma-separated jump host(s) used when connecting to a target that does not match any configured endpoint.
 *   `certificateAuthorities`: Specifies trusted Certificate Authorities for verifying host certificates.
     *   `name`: A unique name for the CA.
@@ -316,7 +319,7 @@ For this to work, you only need a configured endpoint for the *first* jump host.
 
 ### Graphical Command Panel
 
-The optional command panel, turned on with `set gui on` (or `"gui": true` in `config.json`), shows the keys, agent, endpoints, known hosts, and certificate authorities, with menus and dialogs to manage them, and a form to start `ssh` and `sftp` connections. Open it with the ☰ button next to the tab buttons, or with `ALT-C` at the `sshterm>` prompt, which also puts the cursor in the connect form. It appears over the terminal, and closes when you click ×, press Escape, or run a command.
+The command panel, which is on unless it is turned off with `set gui off` (or `"gui": false` in `config.json`), shows the keys, agent, endpoints, known hosts, and certificate authorities, with menus and dialogs to manage them, and a form to start `ssh` and `sftp` connections. Open it with the ☰ button next to the tab buttons, or with `ALT-C` at the `sshterm>` prompt, which also puts the cursor in the connect form. It appears over the terminal, and closes when you click ×, press Escape, or run a command.
 
 ![command panel](https://github.com/c2FmZQ/sshterm/blob/main/images/sshterm-gui.png "SSH Term with the command panel")
 
@@ -346,7 +349,7 @@ In the tabs, also during SSH sessions:
 | `ALT-SHIFT-RIGHT` | Select the next tab |
 | `ALT-SHIFT-LEFT` | Select the previous tab |
 
-The tab shortcuts take these keys away from the applications that run in the SSH sessions. With only one tab, `ALT-SHIFT-RIGHT` and `ALT-SHIFT-LEFT` go to the application. If the shortcuts interfere with an application, turn them all off with `set shortcuts off`.
+The tab shortcuts take these keys away from the applications that run in the SSH sessions. With only one tab, `ALT-SHIFT-RIGHT` and `ALT-SHIFT-LEFT` go to the application. If the shortcuts interfere with an application, turn them all off with `set shortcuts off`. To turn them off by default, set `"shortcuts": false` in `config.json`.
 
 ### Command Reference
 

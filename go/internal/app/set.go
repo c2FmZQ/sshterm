@@ -47,10 +47,14 @@ func (a *App) defaultJumpHosts() string {
 }
 
 // shortcutsEnabled returns whether the keyboard shortcuts are on: the ones
-// at the command prompt, and the ones of the tabs, see tabShortcuts.
+// at the command prompt, and the ones of the tabs, see tabShortcuts. The
+// user's setting comes first, then the config's, and they are on by default.
 func (a *App) shortcutsEnabled() bool {
 	if v, ok := a.data.Params["shortcuts"].(bool); ok {
 		return v
+	}
+	if a.cfg.Shortcuts != nil {
+		return *a.cfg.Shortcuts
 	}
 	return true
 }

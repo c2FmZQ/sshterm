@@ -399,7 +399,8 @@ function realApp(t) {
   const realStart = window.sshApp.start;
   const apps = [];
   window.sshApp.start = async cfg => {
-    const app = await realStart({ ...cfg, dbName: `jstest-${Date.now()}`, persist: false });
+    // The panel is on by default. The test turns it on.
+    const app = await realStart({ ...cfg, dbName: `jstest-${Date.now()}`, persist: false, gui: false });
     apps.push(app);
     return app;
   };

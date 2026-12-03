@@ -154,10 +154,22 @@ func takeScreenshots(t *testing.T, dir string) {
 		typeLine("ssh -h", prompt),
 		[]chromedp.Action[chromedp.Void]{save("sshterm.png")},
 
-		// Turning on the panel opens it.
+		// The panel is on by default: "set gui on" doesn't open it. The ☰
+		// button does.
 		typeLine("set gui on", prompt),
 		[]chromedp.Action[chromedp.Void]{
+			chromedp.Click("button.sshterm-gui-toggle"),
 			chromedp.WaitVisible("aside.sshterm-gui"),
+			// The mouse would be over the close button, where the ☰
+			// button was.
+			chromedp.Func(func(ctx context.Context, tgt *chromedp.Target) error {
+				_, err := cdp.Call(ctx, tgt, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+					Type: input.DispatchMouseEventTypeMouseMoved,
+					X:    10,
+					Y:    screenshotHeight - 10,
+				})
+				return err
+			}),
 			chromedp.Focus("aside.sshterm-gui input[placeholder='username']"),
 			typeText("alice"),
 			chromedp.Focus("aside.sshterm-gui input[placeholder='host or endpoint']"),
