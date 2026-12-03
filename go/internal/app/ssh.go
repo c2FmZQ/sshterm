@@ -459,7 +459,7 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 	t := a.term
 	var msg strings.Builder
 	fmt.Fprintf(&msg, "Host certificate for %s:\n", displayName)
-	a.printCertificate(&msg, cert)
+	printCertificate(&msg, cert)
 	msg.WriteString("\n")
 	fmt.Fprintf(&msg, "%sHost certificate for %s is NOT trusted:\n  %v\n%s\n", t.Escape.Red, displayName, strings.ReplaceAll(termsafe.Text(err.Error()), "\n", "\n  "), t.Escape.Reset)
 

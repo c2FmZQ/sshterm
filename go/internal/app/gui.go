@@ -27,9 +27,9 @@ package app
 
 // This file is the interface between the app and the optional graphical
 // panel (docroot/gui.mjs). The panel never changes the app's data directly.
-// It reads a snapshot of the data with State, and makes changes by running
-// CLI commands with Exec, which types them at the command prompt. That way,
-// the CLI remains the only implementation of every operation, and every
+// It gets a snapshot of the data with SetChangeListener, and makes changes by
+// running CLI commands with Exec, which types them at the command prompt. That
+// way, the CLI remains the only implementation of every operation, and every
 // command that the panel runs is visible in the terminal and its history.
 
 import (
@@ -158,17 +158,17 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 		line: shellwords.Join(args),
 		done: make(chan error, 1),
 	}
-	a.execMu.Lock()
+	a.guiMu.Lock()
 	if a.term == nil || a.execReq != nil || !a.atPrompt.Load() || a.inShell.Load() {
-		a.execMu.Unlock()
+		a.guiMu.Unlock()
 		return ErrBusy
 	}
 	if !a.term.Inject(req.line) {
-		a.execMu.Unlock()
+		a.guiMu.Unlock()
 		return ErrBusy
 	}
 	a.execReq = req
-	a.execMu.Unlock()
+	a.guiMu.Unlock()
 
 	select {
 	case <-ctx.Done():
@@ -183,22 +183,22 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 // commands that the user types always use the terminal. A nil handler
 // restores the default.
 func (a *App) SetGUIPromptHandler(h GUIPromptHandler) {
-	a.execMu.Lock()
-	defer a.execMu.Unlock()
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
 	a.guiPrompt = h
 }
 
 func (a *App) guiPromptHandler() GUIPromptHandler {
-	a.execMu.Lock()
-	defer a.execMu.Unlock()
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
 	return a.guiPrompt
 }
 
 // takeExecRequest is called by the command loop after it reads line. It
 // returns the pending Exec request if line is the request's command.
 func (a *App) takeExecRequest(line string, readErr error) *execRequest {
-	a.execMu.Lock()
-	defer a.execMu.Unlock()
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
 	req := a.execReq
 	a.execReq = nil
 	if req == nil {
@@ -219,20 +219,14 @@ func (a *App) takeExecRequest(line string, readErr error) *execRequest {
 	return req
 }
 
-// OnChange registers f to be called with a new snapshot of the state when the
-// state may have changed. The returned function unregisters f.
-func (a *App) OnChange(f func(GUIState)) (cancel func()) {
-	a.listenersMu.Lock()
-	defer a.listenersMu.Unlock()
-	id := a.listenerCount
-	a.listenerCount++
-	a.listeners[id] = f
+// SetChangeListener sets f to be called with a new snapshot of the state when
+// the state may have changed, and once now. While the GUI is off, the snapshot
+// only has GUI=false. A nil f removes the listener.
+func (a *App) SetChangeListener(f func(GUIState)) {
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
+	a.onChange = f
 	a.notifyChange()
-	return func() {
-		a.listenersMu.Lock()
-		defer a.listenersMu.Unlock()
-		delete(a.listeners, id)
-	}
 }
 
 // allApps are the apps that run in this page, one per tab. They share the SSH
@@ -253,7 +247,7 @@ func (a *App) register() (unregister func()) {
 	}
 }
 
-// notifyOtherApps tells the listeners of the other apps in this page that
+// notifyOtherApps tells the listener of the other apps in this page that
 // their state may have changed, e.g. after a command changed the SSH agent.
 func (a *App) notifyOtherApps() {
 	allAppsMu.Lock()
@@ -265,7 +259,7 @@ func (a *App) notifyOtherApps() {
 	}
 }
 
-// notifyChange tells the listeners that the state may have changed. Changes
+// notifyChange tells the listener that the state may have changed. Changes
 // that happen in quick succession are reported together.
 func (a *App) notifyChange() {
 	select {
@@ -274,7 +268,7 @@ func (a *App) notifyChange() {
 	}
 }
 
-// changeNotifier calls the listeners when the state changes, until ctx is
+// changeNotifier calls the listener when the state changes, until ctx is
 // canceled.
 func (a *App) changeNotifier(ctx context.Context) {
 	for {
@@ -283,31 +277,23 @@ func (a *App) changeNotifier(ctx context.Context) {
 			return
 		case <-a.changeCh:
 		}
-		a.listenersMu.Lock()
-		n := len(a.listeners)
-		a.listenersMu.Unlock()
-		if n == 0 {
+		a.guiMu.Lock()
+		f := a.onChange
+		a.guiMu.Unlock()
+		if f == nil {
 			continue
 		}
-		state := a.State()
-		a.listenersMu.Lock()
-		ids := make([]int, 0, len(a.listeners))
-		for id := range a.listeners {
-			ids = append(ids, id)
+		// While the GUI is off, the panel only needs to know that, and
+		// the snapshot, which may reload the data, isn't worth it.
+		state := GUIState{}
+		if a.guiEnabled() {
+			state = a.State()
 		}
-		sort.Ints(ids)
-		listeners := make([]func(GUIState), 0, len(ids))
-		for _, id := range ids {
-			listeners = append(listeners, a.listeners[id])
-		}
-		a.listenersMu.Unlock()
-		for _, f := range listeners {
-			// A listener may call javascript, which may throw.
-			jsutil.TryCatch(
-				func() { f(state) },
-				func(err any) { fmt.Fprintf(os.Stderr, "state listener: %v\n", err) },
-			)
-		}
+		// The listener may call javascript, which may throw.
+		jsutil.TryCatch(
+			func() { f(state) },
+			func(err any) { fmt.Fprintf(os.Stderr, "state listener: %v\n", err) },
+		)
 	}
 }
 
@@ -409,9 +395,8 @@ func (a *App) State() GUIState {
 //     rejected with the command's error. The error's notRun property is true
 //     when the command didn't run, e.g. because another command is running.
 //     These errors are not shown in the terminal.
-//   - state(): returns a Promise for a snapshot of the state, see State.
-//   - onChange(cb): calls cb(state) when the state may have changed. It
-//     returns a function that unregisters cb.
+//   - onChange(cb): calls cb(state) when the state may have changed, see
+//     SetChangeListener. It returns a function that unregisters cb.
 //   - onPrompt(cb): calls cb(request, signal) to answer the prompts of the
 //     commands that exec runs, see terminal.PromptRequest. cb returns a
 //     Promise for the answer, a string, or null if the user canceled. signal
@@ -455,17 +440,12 @@ func (a *App) GUIBridge() map[string]any {
 			})
 			return jsutil.Promise.New(cb)
 		}),
-		"state": js.FuncOf(func(this js.Value, args []js.Value) any {
-			return jsutil.NewPromise(func() (any, error) {
-				return stateToJS(a.State())
-			})
-		}),
 		"onChange": js.FuncOf(func(this js.Value, args []js.Value) any {
 			if len(args) != 1 || args[0].Type() != js.TypeFunction {
 				return jsutil.Error.New("onChange: expected a function")
 			}
 			cb := args[0]
-			cancel := a.OnChange(func(state GUIState) {
+			a.SetChangeListener(func(state GUIState) {
 				v, err := stateToJS(state)
 				if err != nil {
 					return
@@ -474,7 +454,7 @@ func (a *App) GUIBridge() map[string]any {
 			})
 			var unregister js.Func
 			unregister = js.FuncOf(func(this js.Value, args []js.Value) any {
-				cancel()
+				a.SetChangeListener(nil)
 				unregister.Release()
 				return nil
 			})

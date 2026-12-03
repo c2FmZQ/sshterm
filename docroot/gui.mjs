@@ -36,6 +36,7 @@
 // never as HTML. Names and errors may come from remote servers.
 
 // h creates an element. Properties that start with "on" are event listeners.
+// list, the id of a datalist, is an attribute.
 function h(tag, props = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -94,15 +95,14 @@ function newId(prefix) {
 //
 // Each field has a name, a label, and a type: text, password, select,
 // checkbox, or message. A field may also have a value, options (for select,
-// as [value, label] pairs), placeholder, required, help, suggestions (for
-// text, a list of values), and visible, a function of the current values that
-// returns whether the field is shown. A field without a label should have an
-// ariaLabel. A message has a text, and pre: true to keep its formatting.
+// as [value, label] pairs), placeholder, required, help, and visible, a
+// function of the current values that returns whether the field is shown. A
+// field without a label should have an ariaLabel. A message has a text.
 //
 // The labels of the buttons are submit and cancel. focus is the button that
 // has the focus, 'submit' or 'cancel', if not the first field. signal is an
 // optional AbortSignal that cancels the dialog.
-export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', focus, theme = 'dark', danger = false, wide = false, signal }) {
+export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', focus, theme = 'dark', danger = false, signal }) {
   return new Promise(resolve => {
     if (signal?.aborted) {
       resolve(null);
@@ -111,13 +111,13 @@ export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', fo
     const inputs = {};
     const rows = [];
     const form = h('form', { method: 'dialog' });
-    const dialog = h('dialog', { class: wide ? 'sshterm-gui-dialog wide' : 'sshterm-gui-dialog', 'data-theme': theme, 'aria-label': title });
+    const dialog = h('dialog', { class: 'sshterm-gui-dialog', 'data-theme': theme, 'aria-label': title });
     dialog.appendChild(form);
     form.appendChild(h('h2', {}, title));
 
     for (const f of fields) {
       if (f.type === 'message') {
-        form.appendChild(h(f.pre ? 'pre' : 'p', { class: 'message' }, f.text));
+        form.appendChild(h('p', { class: 'message' }, f.text));
         continue;
       }
       const id = newId('field');
@@ -143,11 +143,6 @@ export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', fo
           autocapitalize: 'off',
           spellcheck: false,
         });
-        if (f.suggestions?.length) {
-          const listId = newId('list');
-          form.appendChild(h('datalist', { id: listId }, f.suggestions.map(s => h('option', { value: s }))));
-          input.setAttribute('list', listId);
-        }
       }
       inputs[f.name] = input;
       const label = f.label ? h('label', { htmlFor: id }, f.label) : null;
@@ -493,11 +488,9 @@ export class GuiPanel {
     this.hostsDatalist = h('datalist', { id: newId('hosts') });
     this.jumpDatalist = h('datalist', { id: newId('jump') });
     this.connectUser = text({ required: true, placeholder: 'username' });
-    this.connectHost = text({ required: true, placeholder: 'host or endpoint' });
-    this.connectHost.setAttribute('list', this.hostsDatalist.id);
+    this.connectHost = text({ required: true, placeholder: 'host or endpoint', list: this.hostsDatalist.id });
     this.connectIdentity = h('select', {});
-    this.connectJump = text({ placeholder: 'default' });
-    this.connectJump.setAttribute('list', this.jumpDatalist.id);
+    this.connectJump = text({ placeholder: 'default', list: this.jumpDatalist.id });
     this.connectAgent = h('input', { type: 'checkbox', id: newId('connect') });
     this.connectZmodem = h('input', { type: 'checkbox', id: newId('connect') });
     this.connectCommand = text({ placeholder: 'interactive shell' });
@@ -575,8 +568,7 @@ export class GuiPanel {
       class: 'cmd',
       onchange: () => this.run(['set', 'theme', this.themeSelect.value]).then(() => this.update()),
     }, ['dark', 'light', 'green'].map(t => h('option', { value: t }, t)));
-    this.jumpHostsInput = h('input', { type: 'text', id: newId('jumphosts'), placeholder: 'none', autocomplete: 'off', spellcheck: false });
-    this.jumpHostsInput.setAttribute('list', this.jumpDatalist.id);
+    this.jumpHostsInput = h('input', { type: 'text', id: newId('jumphosts'), placeholder: 'none', autocomplete: 'off', spellcheck: false, list: this.jumpDatalist.id });
     const body = h('div', { class: 'section-body' },
       h('div', { class: 'row' }, h('label', { htmlFor: this.themeSelect.id }, 'Theme'), this.themeSelect),
       h('div', { class: 'row' },
@@ -601,7 +593,8 @@ export class GuiPanel {
   update() {
     this.updateVisibility();
     const state = this.state;
-    if (!state) return;
+    // While the GUI is off, the state only has gui: false.
+    if (!state?.gui) return;
 
     this.root.dataset.theme = this.theme;
     this.version.textContent = state.version || '';

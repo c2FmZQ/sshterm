@@ -154,9 +154,6 @@ type termWrapper struct {
 	// acceptInject is set, i.e. by ReadCommandLine.
 	injectCh     chan []byte
 	acceptInject atomic.Bool
-	// rInjected is true when r holds the rest of an injected line. The
-	// injected line is never mixed with typed input.
-	rInjected bool
 
 	mu          sync.Mutex
 	onResizeCtx context.Context
@@ -215,7 +212,6 @@ func (t *termWrapper) readChunk() error {
 		return nil
 	case b := <-injectCh:
 		t.r = append(t.r, b...)
-		t.rInjected = true
 		return nil
 	case <-t.closeCh:
 		return io.EOF
@@ -224,16 +220,13 @@ func (t *termWrapper) readChunk() error {
 
 func (t *termWrapper) Read(b []byte) (int, error) {
 	var err error
-	for len(t.r) == 0 || (!t.rInjected && len(b) > len(t.r) && len(t.dataCh) > 0) {
+	for len(t.r) == 0 || (len(b) > len(t.r) && len(t.dataCh) > 0) {
 		if err = t.readChunk(); err != nil {
 			break
 		}
 	}
 	n := copy(b, t.r)
 	t.r = t.r[n:]
-	if len(t.r) == 0 {
-		t.rInjected = false
-	}
 	return n, err
 }
 
@@ -361,7 +354,6 @@ func (t *Terminal) ResetSessionState() {
 		case <-t.tw.dataCh:
 		default:
 			t.tw.r = nil
-			t.tw.rInjected = false
 			return
 		}
 	}
@@ -484,12 +476,10 @@ func (t *Terminal) Inject(line string) bool {
 }
 
 // DropInjected discards the line queued by Inject, if it was not read yet.
-func (t *Terminal) DropInjected() bool {
+func (t *Terminal) DropInjected() {
 	select {
 	case <-t.tw.injectCh:
-		return true
 	default:
-		return false
 	}
 }
 

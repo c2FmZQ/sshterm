@@ -79,10 +79,9 @@ func New(cfg *Config) (*App, error) {
 			Keys:        make(map[string]*key),
 			Params:      make(map[string]any),
 		},
-		inShell:   new(atomic.Bool),
-		atPrompt:  new(atomic.Bool),
-		listeners: make(map[int]func(GUIState)),
-		changeCh:  make(chan struct{}, 1),
+		inShell:  new(atomic.Bool),
+		atPrompt: new(atomic.Bool),
+		changeCh: make(chan struct{}, 1),
 	}
 	app.commands = []*cli.App{
 		{
@@ -171,16 +170,14 @@ type App struct {
 
 	// cmdMu is held while a command runs.
 	cmdMu sync.Mutex
-	// execMu protects execReq, the command that Exec is waiting for, and
-	// guiPrompt, which answers the prompts of the commands that Exec runs.
-	execMu    sync.Mutex
+	// guiMu protects execReq, the command that Exec is waiting for,
+	// guiPrompt, which answers the prompts of the commands that Exec runs,
+	// and onChange, which is notified when the state changes.
+	guiMu     sync.Mutex
 	execReq   *execRequest
 	guiPrompt GUIPromptHandler
-	// listeners are notified when the state changes. See OnChange.
-	listenersMu   sync.Mutex
-	listeners     map[int]func(GUIState)
-	listenerCount int
-	changeCh      chan struct{}
+	onChange  func(GUIState)
+	changeCh  chan struct{}
 }
 
 type appData struct {
@@ -391,16 +388,12 @@ func (a *App) Run() error {
 		a.bc.Set("onmessage", bcCb)
 	}
 
-	// Like a command, the initialization must not run at the same time as
-	// State, which may reload the data.
-	a.cmdMu.Lock()
 	if err := a.initDB(); err != nil {
 		t.Errorf("%v", err)
 	}
 	if err := a.initPresetConfig(); err != nil {
 		t.Errorf("%v", err)
 	}
-	a.cmdMu.Unlock()
 	if theme, ok := a.data.Params["theme"].(string); ok {
 		a.setTheme(theme)
 	} else if theme := a.cfg.Theme; theme != "" {
@@ -417,8 +410,6 @@ func (a *App) Run() error {
 	if a.cfg.AutoConnect != nil {
 		jsutil.TryCatch(
 			func() { // try
-				a.cmdMu.Lock()
-				defer a.cmdMu.Unlock()
 				ctx, cancel := context.WithCancel(ctx)
 				defer a.ctrlC(cancel)()
 				username := a.cfg.AutoConnect.Username
@@ -567,9 +558,13 @@ func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]sho
 			func() { // try
 				ctx, cancel := context.WithCancel(a.ctx)
 				defer a.ctrlC(cancel)()
-				if h := a.guiPromptHandler(); fromGUI && h != nil {
-					// The prompts of the commands that the GUI
-					// runs are shown in dialogs.
+				// The prompts of the commands that the GUI runs are
+				// shown in dialogs.
+				var h GUIPromptHandler
+				if fromGUI {
+					h = a.guiPromptHandler()
+				}
+				if h != nil {
 					t.SetPromptHandler(func(req terminal.PromptRequest) (string, bool) {
 						return h(ctx, req)
 					})

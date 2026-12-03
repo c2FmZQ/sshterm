@@ -338,7 +338,7 @@ func (a *App) keysCommand() *cli.App {
 					if cert := key.parseCert(); cert != nil {
 						a.term.Printf("Certificate: %s\n", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))))
 						a.term.Printf("Details:\n")
-						a.printCertificate(a.term, cert)
+						printCertificate(a.term, cert)
 						if err := checkCertificate(cert, ssh.UserCert); err != nil {
 							a.term.Errorf("%v", err)
 						}
@@ -569,7 +569,7 @@ func (a *App) keysCommand() *cli.App {
 						return err
 					}
 					a.term.Printf("New certificate for key %q imported from %q\n", name, f.Name)
-					a.printCertificate(a.term, cert)
+					printCertificate(a.term, cert)
 					return nil
 				},
 			},
@@ -620,7 +620,7 @@ func createKey(t string, b int) (crypto.PublicKey, crypto.PrivateKey, error) {
 }
 
 // printCertificate writes the details of cert to w.
-func (a *App) printCertificate(w io.Writer, cert *ssh.Certificate) {
+func printCertificate(w io.Writer, cert *ssh.Certificate) {
 	fmt.Fprintf(w, "  Serial:.......... 0x%x (%d)\n", cert.Serial, cert.Serial)
 	fmt.Fprintf(w, "  Public key:...... %s", ssh.MarshalAuthorizedKey(cert.Key))
 	fmt.Fprintf(w, "  Public key fp:... %s\n", ssh.FingerprintSHA256(cert.Key))

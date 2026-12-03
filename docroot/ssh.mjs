@@ -269,7 +269,8 @@ export class TabManager {
 
     const app = await window.sshApp.start(cfg);
     this.screens[b.id].close = app.close;
-    if (typeof app.onChange === 'function') {
+    // The app of the wasm tests has no GUI bridge.
+    if (app.onChange) {
       const screen = this.screens[b.id];
       screen.app = app;
       screen.term = term;
@@ -279,7 +280,7 @@ export class TabManager {
       });
       // The prompts of the commands that the panel starts are shown in
       // dialogs.
-      screen.unsubscribePrompt = app.onPrompt?.((req, signal) => this.gui.prompt(req, signal));
+      screen.unsubscribePrompt = app.onPrompt((req, signal) => this.gui.prompt(req, signal));
     }
 
     app.done

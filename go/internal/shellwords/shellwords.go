@@ -27,6 +27,8 @@
 
 package shellwords
 
+import "strings"
+
 func isSpace(r rune) bool {
 	switch r {
 	case ' ', '\t', '\r', '\n':
@@ -205,41 +207,20 @@ func isSafe(r rune) bool {
 
 // Quote returns s quoted such that Parse returns it as a single argument.
 func Quote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	safe := true
-	for _, r := range s {
-		if !isSafe(r) {
-			safe = false
-			break
-		}
-	}
-	if safe {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !isSafe(r) }) < 0 {
 		return s
 	}
 	// Backslashes are literal inside single quotes. A single quote is
 	// written as '\'' (end quote, escaped quote, start quote).
-	out := "'"
-	for _, r := range s {
-		if r == '\'' {
-			out += `'\''`
-			continue
-		}
-		out += string(r)
-	}
-	return out + "'"
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Join quotes each argument and joins them with spaces. Parse(Join(args))
 // returns args.
 func Join(args []string) string {
-	var out string
+	quoted := make([]string, len(args))
 	for i, a := range args {
-		if i > 0 {
-			out += " "
-		}
-		out += Quote(a)
+		quoted[i] = Quote(a)
 	}
-	return out
+	return strings.Join(quoted, " ")
 }

@@ -85,13 +85,13 @@ func TestGUIExec(t *testing.T) {
 	t.Cleanup(a.Stop)
 
 	changes := make(chan app.GUIState, 100)
-	cancelOnChange := a.OnChange(func(s app.GUIState) {
+	a.SetChangeListener(func(s app.GUIState) {
 		select {
 		case changes <- s:
 		default:
 		}
 	})
-	defer cancelOnChange()
+	defer a.SetChangeListener(nil)
 
 	script(t, []line{{Expect: prompt}})
 	waitReady(t, a)
