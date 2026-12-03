@@ -476,6 +476,49 @@ func TestGUIPublicKeys(t *testing.T) {
 	}
 }
 
+// The commands that create keys, authorities and endpoints refuse names, and
+// URLs, that are empty or only spaces.
+func TestEmptyNames(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+		{Type: "keys generate ''\n", Expect: "empty key name"},
+		{Expect: prompt},
+		{Type: "keys generate '  '\n", Expect: "empty key name"},
+		{Expect: prompt},
+		{Type: "keys import ' '\n", Expect: "empty key name"},
+		{Expect: prompt},
+		{Type: "ca import ' ' test-server\n", Expect: "empty authority name"},
+		{Expect: prompt},
+		{Type: "ep add ' ' ./websocket\n", Expect: "invalid endpoint name"},
+		{Expect: prompt},
+		{Type: "ep add test ' '\n", Expect: "empty endpoint URL"},
+		{Expect: prompt},
+	})
+	waitReady(t, a)
+
+	s := a.State()
+	if len(s.Keys) != 0 || len(s.Authorities) != 0 || len(s.Endpoints) != 0 {
+		t.Errorf("Keys = %+v, Authorities = %+v, Endpoints = %+v, want none", s.Keys, s.Authorities, s.Endpoints)
+	}
+
+	script(t, []line{{Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
 // script1 waits for the terminal output to match re, and returns the match.
 func script1(t *testing.T, re string) string {
 	t.Helper()

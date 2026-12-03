@@ -345,7 +345,8 @@ export class TabManager {
       screen.unsubscribe?.();
       screen.unsubscribePrompt?.();
       screen.unsubscribeOpen?.();
-      // The panel can't use the app anymore.
+      // The panel can't use the app anymore, and its functions are released.
+      delete screen.close;
       delete screen.app;
       delete screen.state;
       if (screen.selected) this.gui.setScreen(screen);
@@ -397,6 +398,8 @@ export class TabManager {
       screen.unsubscribe?.();
       screen.unsubscribePrompt?.();
       screen.unsubscribeOpen?.();
+      // The app's functions are released.
+      delete screen.close;
       terminalManager.cleanup(done);
       if (isTest()) return;
       const wasSelected = screen.selected;

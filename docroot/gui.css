@@ -9,9 +9,12 @@
   --muted: #9a9a9a;
   --border: #3a3a3a;
   --input-bg: #2a2a2a;
-  --accent: #4a90d9;
+  /* The colors have a contrast of at least 4.5:1: --accent and --danger-bg
+   * with --accent-fg, --danger and --ok with --bg. */
+  --accent: #2a76c6;
   --accent-fg: #ffffff;
-  --danger: #d9534f;
+  --danger: #dc5f5c;
+  --danger-bg: #c9302c;
   --ok: #5cb85c;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-size: 14px;
@@ -27,6 +30,8 @@
   --border: #c8c8c8;
   --input-bg: #ffffff;
   --accent: #2a6fbd;
+  --danger: #ce312c;
+  --ok: #367d36;
 }
 
 .sshterm-gui[data-theme='green'],
@@ -36,7 +41,7 @@
   --muted: #6fae6f;
   --border: #0d4d0d;
   --input-bg: #002f00;
-  --accent: #2e8b57;
+  --accent: #2b8352;
 }
 
 .sshterm-gui {
@@ -297,7 +302,8 @@
 }
 
 .sshterm-gui-dialog button.primary.danger {
-  background-color: var(--danger);
+  background-color: var(--danger-bg);
+  border-color: var(--danger-bg);
   color: var(--accent-fg);
 }
 
@@ -332,6 +338,7 @@
 .sshterm-gui .status.error {
   color: var(--danger);
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .sshterm-gui-dialog {

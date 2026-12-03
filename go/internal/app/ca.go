@@ -112,6 +112,9 @@ func (a *App) caCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					if strings.TrimSpace(name) == "" {
+						return errors.New("empty authority name")
+					}
 					for _, v := range a.data.Authorities {
 						if v.Name == name {
 							return errors.New("already exists")

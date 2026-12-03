@@ -37,7 +37,7 @@ import (
 // isValidEndpointName reports whether name can be used both as an ssh target
 // and in a jump-hosts list.
 func isValidEndpointName(name string) bool {
-	return name != "" && !strings.ContainsAny(name, ":,@[]") && !strings.EqualFold(name, "none")
+	return strings.TrimSpace(name) != "" && !strings.ContainsAny(name, ":,@[]") && !strings.EqualFold(name, "none")
 }
 
 // addEndpoint adds an endpoint created with "ep add". The name is validated
@@ -45,6 +45,9 @@ func isValidEndpointName(name string) bool {
 func (a *App) addEndpoint(name, url, hostname string) error {
 	if !isValidEndpointName(name) {
 		return errors.New("invalid endpoint name")
+	}
+	if strings.TrimSpace(url) == "" {
+		return errors.New("empty endpoint URL")
 	}
 	a.setEndpoint(name, url, hostname)
 	return nil

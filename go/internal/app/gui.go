@@ -188,7 +188,9 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 		return fmt.Errorf("%w: command too long", errInvalidCommand)
 	}
 	a.guiMu.Lock()
-	if a.term == nil || a.execReq != nil || !a.atPrompt.Load() || a.inShell.Load() {
+	// atPrompt is checked first: Run sets a.term before it sets atPrompt,
+	// so a.term is the current terminal when atPrompt is true.
+	if !a.atPrompt.Load() || a.inShell.Load() || a.term == nil || a.execReq != nil {
 		a.guiMu.Unlock()
 		return ErrBusy
 	}

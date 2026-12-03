@@ -170,6 +170,9 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					if strings.TrimSpace(name) == "" {
+						return errors.New("empty key name")
+					}
 					idp := a.keyIDP(ctx.String("idp"))
 					if idp != "" {
 						if err := checkIDP(idp); err != nil {
@@ -446,6 +449,9 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					if strings.TrimSpace(name) == "" {
+						return errors.New("empty key name")
+					}
 					if _, exists := a.data.Keys[name]; exists {
 						if !a.term.Confirm(fmt.Sprintf("Key %q already exists. Overwrite?", name), false) {
 							return errors.New("aborted")

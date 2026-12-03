@@ -197,9 +197,22 @@ export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', fo
         inputs[f.name].disabled = !show;
       }
     };
-    form.addEventListener('input', updateVisibility);
-    form.addEventListener('change', updateVisibility);
-    updateVisibility();
+    // A required text field must have more than spaces: values() trims
+    // them. An empty field gets the browser's own message.
+    const checkRequired = () => {
+      for (const [f] of rows) {
+        const input = inputs[f.name];
+        if (!f.required || input.type === 'password' || input.type === 'checkbox' || input.tagName !== 'INPUT') continue;
+        input.setCustomValidity(input.value && !input.value.trim() ? 'Enter more than spaces.' : '');
+      }
+    };
+    const onInput = () => {
+      updateVisibility();
+      checkRequired();
+    };
+    form.addEventListener('input', onInput);
+    form.addEventListener('change', onInput);
+    onInput();
 
     const cancelButton = h('button', { type: 'button', value: 'cancel', onclick: () => dialog.close('cancel') }, cancel);
     const ok = h('button', { type: 'submit', value: 'ok', class: danger ? 'primary danger' : 'primary' }, submit);
@@ -801,7 +814,7 @@ export class GuiPanel {
         { name: 'ecdsaBits', label: 'Bits', type: 'select', value: '256', options: bits.ecdsa, visible: v => v.type === 'ecdsa' },
         { name: 'rsaBits', label: 'Bits', type: 'select', value: '3072', options: bits.rsa, visible: v => v.type === 'rsa' },
         { name: 'resident', label: 'Discoverable (resident) key', type: 'checkbox', visible: v => v.type === 'ecdsa-sk' },
-        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state.idp },
+        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state?.idp },
         { type: 'message', text: 'You will be asked for a passphrase next.' },
       ],
     });
@@ -844,7 +857,7 @@ export class GuiPanel {
       submit: 'Discover',
       fields: [
         { name: 'name', label: 'Name (optional)' },
-        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state.idp },
+        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state?.idp },
       ],
     });
     if (!v) return;
@@ -873,7 +886,7 @@ export class GuiPanel {
   }
 
   async addToAgent() {
-    const keys = this.state.keys.filter(k => !k.inAgent);
+    const keys = (this.state?.keys || []).filter(k => !k.inAgent);
     const v = await formDialog({
       title: 'Add a key to the agent',
       theme: this.theme,
