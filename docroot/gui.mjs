@@ -29,7 +29,8 @@
 // The panel never changes the app's data itself. It shows the state that the
 // app reports with onChange(), and runs CLI commands with exec(argv), which
 // types them at the command prompt of the terminal. Commands that need more
-// input, e.g. a passphrase or a confirmation, ask for it in the terminal.
+// input, e.g. a passphrase or a confirmation, ask for it in dialogs, see
+// prompt().
 //
 // All the text that the panel shows is set with textContent or input values,
 // never as HTML. Names and errors may come from remote servers.
@@ -38,14 +39,15 @@
 function h(tag, props = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === null || v === false) continue;
+    if (v === undefined || v === null) continue;
     if (k.startsWith('on') && typeof v === 'function') {
       e.addEventListener(k.substring(2), v);
     } else if (k === 'class') {
       e.className = v;
     } else if (k in e && typeof e[k] !== 'function' && k !== 'list') {
+      // Properties, e.g. spellcheck or hidden, may be false.
       e[k] = v;
-    } else {
+    } else if (v !== false) {
       e.setAttribute(k, v === true ? '' : v);
     }
   }
@@ -98,9 +100,14 @@ function newId(prefix) {
 // ariaLabel. A message has a text, and pre: true to keep its formatting.
 //
 // The labels of the buttons are submit and cancel. focus is the button that
-// has the focus, 'submit' or 'cancel', if not the first field.
-export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', focus, theme = 'dark', danger = false, wide = false }) {
+// has the focus, 'submit' or 'cancel', if not the first field. signal is an
+// optional AbortSignal that cancels the dialog.
+export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', focus, theme = 'dark', danger = false, wide = false, signal }) {
   return new Promise(resolve => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
     const inputs = {};
     const rows = [];
     const form = h('form', { method: 'dialog' });
@@ -185,7 +192,10 @@ export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', fo
     if (focus === 'cancel') cancelButton.autofocus = true;
     if (focus === 'submit') ok.autofocus = true;
 
+    const onAbort = () => dialog.close('cancel');
+    signal?.addEventListener('abort', onAbort);
     dialog.addEventListener('close', () => {
+      signal?.removeEventListener('abort', onAbort);
       const result = dialog.returnValue === 'ok' ? values() : null;
       dialog.remove();
       resolve(result);
@@ -198,9 +208,14 @@ export function formDialog({ title, fields, submit = 'OK', cancel = 'Cancel', fo
 // choiceDialog shows a modal dialog with a message, and a button for each
 // option. options is a list of {value, label}, and def is the value of the
 // default option. It returns a Promise for the value of the chosen option,
-// or null if the dialog was canceled.
-export function choiceDialog({ title, message, options, def, theme = 'dark' }) {
+// or null if the dialog was canceled. signal is an optional AbortSignal that
+// cancels the dialog.
+export function choiceDialog({ title, message, options, def, theme = 'dark', signal }) {
   return new Promise(resolve => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
     const form = h('form', { method: 'dialog' });
     const dialog = h('dialog', { class: 'sshterm-gui-dialog wide', 'data-theme': theme, 'aria-label': title }, form);
     form.appendChild(h('h2', {}, title));
@@ -217,7 +232,10 @@ export function choiceDialog({ title, message, options, def, theme = 'dark' }) {
       choices.appendChild(b);
     }
     form.appendChild(choices);
+    const onAbort = () => dialog.close('cancel');
+    signal?.addEventListener('abort', onAbort);
     dialog.addEventListener('close', () => {
+      signal?.removeEventListener('abort', onAbort);
       const v = dialog.returnValue;
       dialog.remove();
       resolve(v.startsWith('option:') ? v.substring(7) : null);
@@ -243,8 +261,8 @@ export class GuiPanel {
   constructor() {
     this.screen = null;
     this.open = false;
-    // lastGui is the last value of state.gui, to open the panel when the
-    // user turns it on.
+    // lastGui is the last value of state.gui in the current tab, to open the
+    // panel when the user turns it on.
     this.lastGui = undefined;
 
     this.root = h('aside', {
@@ -285,6 +303,10 @@ export class GuiPanel {
   // setScreen sets the tab that the panel controls. screen has app, term, and
   // state, the last state that the app reported.
   setScreen(screen) {
+    if (screen !== this.screen) {
+      // Switching to a tab where the panel is on doesn't open it.
+      this.lastGui = screen?.state ? !!screen.state.gui : undefined;
+    }
     this.screen = screen;
     this.update();
   }
@@ -320,8 +342,9 @@ export class GuiPanel {
 
   // prompt answers a prompt of a command that the panel started, see
   // terminal.PromptRequest. It returns a Promise for the answer, or null if
-  // the user canceled.
-  prompt(req) {
+  // the user canceled. signal is an AbortSignal that is aborted when the
+  // command is canceled.
+  prompt(req, signal) {
     const theme = this.theme;
     const message = req.message ? [{ type: 'message', text: req.message }] : [];
     switch (req.kind) {
@@ -330,6 +353,7 @@ export class GuiPanel {
         return formDialog({
           title: req.question || 'Input',
           theme,
+          signal,
           fields: [...message, { name: 'answer', type: req.kind, ariaLabel: req.question }],
         }).then(v => (v ? v.answer : null));
       case 'confirm': {
@@ -342,6 +366,7 @@ export class GuiPanel {
           cancel: 'No',
           focus: yes ? 'submit' : 'cancel',
           danger: !yes,
+          signal,
         }).then(v => (v ? 'yes' : 'no'));
       }
       case 'choice': {
@@ -353,6 +378,7 @@ export class GuiPanel {
           options: req.options || [],
           def: req.default,
           theme,
+          signal,
         });
       }
       default:
@@ -360,8 +386,9 @@ export class GuiPanel {
     }
   }
 
-  // run runs a command in the current tab. The terminal gets the focus, so
-  // that the user can answer the command's prompts, if any.
+  // run runs a command in the current tab. The panel is closed to show the
+  // command's output in the terminal. The command's prompts, if any, are
+  // shown in dialogs.
   async run(argv) {
     const screen = this.screen;
     if (!screen?.app || !screen.state) {
@@ -381,6 +408,10 @@ export class GuiPanel {
       return true;
     } catch (err) {
       this.setStatus(err.message, 'error');
+      if (err.notRun && this.screen === screen) {
+        // The terminal doesn't show this error.
+        this.setOpen(true);
+      }
       return false;
     }
   }
@@ -513,7 +544,7 @@ export class GuiPanel {
       if (this.connectAgent.checked) argv.push('--forward-agent');
       if (this.connectZmodem.checked) argv.push('--zmodem');
     }
-    argv.push(user + '@' + host);
+    argv.push('--', user + '@' + host);
     const command = this.connectCommand.value.trim();
     if (cmd === 'ssh' && command) argv.push(command);
     this.run(argv);
@@ -552,7 +583,7 @@ export class GuiPanel {
         h('label', { htmlFor: this.jumpHostsInput.id }, 'Default jump hosts'),
         h('div', { class: 'inline' },
           this.jumpHostsInput,
-          this.cmdButton('Save', () => this.run(['set', 'jump-hosts', this.jumpHostsInput.value.trim() || 'none'])),
+          this.cmdButton('Save', () => this.run(['set', 'jump-hosts', '--', this.jumpHostsInput.value.trim() || 'none'])),
         ),
       ),
       h('div', { class: 'actions' },
@@ -653,15 +684,15 @@ export class GuiPanel {
         k.certificate && 'cert',
         k.webauthn && 'security key',
       ], [
-        ['Show', () => this.run(['keys', 'show', k.name])],
+        ['Show', () => this.run(['keys', 'show', '--', k.name])],
         k.inAgent
-          ? ['Remove from agent', () => this.run(['agent', 'remove', k.name])]
-          : ['Add to agent', () => this.run(['agent', 'add', k.name])],
-        ['Export public key', () => this.run(['keys', 'export', k.name])],
-        ['Export private key', () => this.run(['keys', 'export', '--private', k.name])],
-        ['Change passphrase', () => this.run(['keys', 'change-pass', k.name])],
-        !k.provider && ['Import certificate', () => this.run(['keys', 'import-cert', k.name])],
-        ['Delete', () => this.run(['keys', 'delete', k.name])],
+          ? ['Remove from agent', () => this.run(['agent', 'remove', '--', k.name])]
+          : ['Add to agent', () => this.run(['agent', 'add', '--', k.name])],
+        ['Export public key', () => this.run(['keys', 'export', '--', k.name])],
+        ['Export private key', () => this.run(['keys', 'export', '--private', '--', k.name])],
+        ['Change passphrase', () => this.run(['keys', 'change-pass', '--', k.name])],
+        !k.provider && ['Import certificate', () => this.run(['keys', 'import-cert', '--', k.name])],
+        ['Delete', () => this.run(['keys', 'delete', '--', k.name])],
       ]));
     }
   }
@@ -689,7 +720,7 @@ export class GuiPanel {
         { name: 'rsaBits', label: 'Bits', type: 'select', value: '3072', options: bits.rsa, visible: v => v.type === 'rsa' },
         { name: 'resident', label: 'Discoverable (resident) key', type: 'checkbox', visible: v => v.type === 'ecdsa-sk' },
         { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…' },
-        { type: 'message', text: 'You will be asked for a passphrase in the terminal.' },
+        { type: 'message', text: 'You will be asked for a passphrase next.' },
       ],
     });
     if (!v) return;
@@ -698,7 +729,7 @@ export class GuiPanel {
     if (v.type === 'rsa') argv.push('--bits=' + v.rsaBits);
     if (v.type === 'ecdsa-sk' && v.resident) argv.push('--resident');
     if (v.idp) argv.push('--idp=' + v.idp);
-    argv.push(v.name);
+    argv.push('--', v.name);
     this.run(argv);
   }
 
@@ -712,7 +743,7 @@ export class GuiPanel {
         { type: 'message', text: 'The private key file is selected next.' },
       ],
     });
-    if (v) this.run(['keys', 'import', v.name]);
+    if (v) this.run(['keys', 'import', '--', v.name]);
   }
 
   async discoverKey() {
@@ -728,7 +759,7 @@ export class GuiPanel {
     if (!v) return;
     const argv = ['keys', 'discover'];
     if (v.idp) argv.push('--idp=' + v.idp);
-    if (v.name) argv.push(v.name);
+    if (v.name) argv.push('--', v.name);
     this.run(argv);
   }
 
@@ -742,7 +773,7 @@ export class GuiPanel {
     }
     for (const k of agent.keys) {
       this.agentList.appendChild(this.item(k.name, [`${k.type} ${k.fingerprint}`], [], [
-        ['Remove', () => this.run(['agent', 'remove', k.name])],
+        ['Remove', () => this.run(['agent', 'remove', '--', k.name])],
       ]));
     }
     this.lockButton.hidden = agent.locked;
@@ -759,7 +790,7 @@ export class GuiPanel {
       submit: 'Add',
       fields: [{ name: 'name', label: 'Key', type: 'select', options: keys.map(k => [k.name, k.name]) }],
     });
-    if (v) this.run(['agent', 'add', v.name]);
+    if (v) this.run(['agent', 'add', '--', v.name]);
   }
 
   updateEndpoints(state) {
@@ -772,7 +803,7 @@ export class GuiPanel {
         ['Connect…', () => this.prefillConnect(ep.name)],
         ['Delete', async () => {
           if (await confirmDialog('Delete endpoint', `Delete endpoint ${ep.name}?`, 'Delete', this.theme)) {
-            this.run(['ep', 'delete', ep.name]);
+            this.run(['ep', 'delete', '--', ep.name]);
           }
         }],
       ]));
@@ -800,7 +831,7 @@ export class GuiPanel {
     if (!v) return;
     const argv = ['ep', 'add'];
     if (v.hostname) argv.push('--hostname=' + v.hostname);
-    argv.push(v.name, v.url);
+    argv.push('--', v.name, v.url);
     this.run(argv);
   }
 
@@ -814,7 +845,7 @@ export class GuiPanel {
         ['Connect…', () => this.prefillConnect(host.name)],
         ['Delete', async () => {
           if (await confirmDialog('Delete known host', `Delete the host key of ${host.name}?`, 'Delete', this.theme)) {
-            this.run(['hosts', 'delete', host.name]);
+            this.run(['hosts', 'delete', '--', host.name]);
           }
         }],
       ]));
@@ -830,7 +861,7 @@ export class GuiPanel {
       this.authoritiesList.appendChild(this.item(ca.name, [ca.fingerprint, 'Hostnames: ' + (ca.hostnames.join(', ') || 'none')], [], [
         ['Add hostnames…', () => this.addAuthorityHostnames(ca)],
         ca.hostnames.length && ['Remove a hostname…', () => this.removeAuthorityHostname(ca)],
-        ['Delete', () => this.run(['ca', 'delete', ca.name])],
+        ['Delete', () => this.run(['ca', 'delete', '--', ca.name])],
       ]));
     }
   }
@@ -846,7 +877,7 @@ export class GuiPanel {
         { type: 'message', text: 'The public key file of the authority is selected next.' },
       ],
     });
-    if (v) this.run(['ca', 'import', v.name, ...splitWords(v.hostnames)]);
+    if (v) this.run(['ca', 'import', '--', v.name, ...splitWords(v.hostnames)]);
   }
 
   async addAuthorityHostnames(ca) {
@@ -859,7 +890,7 @@ export class GuiPanel {
       ],
     });
     const hostnames = v ? splitWords(v.hostnames) : [];
-    if (hostnames.length) this.run(['ca', 'add-hostname', ca.name, ...hostnames]);
+    if (hostnames.length) this.run(['ca', 'add-hostname', '--', ca.name, ...hostnames]);
   }
 
   async removeAuthorityHostname(ca) {
@@ -870,6 +901,6 @@ export class GuiPanel {
       danger: true,
       fields: [{ name: 'hostname', label: 'Hostname', type: 'select', options: ca.hostnames.map(n => [n, n]) }],
     });
-    if (v) this.run(['ca', 'remove-hostname', ca.name, v.hostname]);
+    if (v) this.run(['ca', 'remove-hostname', '--', ca.name, v.hostname]);
   }
 }

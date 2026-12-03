@@ -199,22 +199,29 @@ type fakePrompts struct {
 	answers  []*string
 }
 
-// answer queues answers. A nil answer cancels the prompt.
+// answer queues answers. A nil answer cancels the prompt. The answer
+// waitForCancel doesn't answer until the command is canceled.
 func (p *fakePrompts) answer(answers ...*string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.answers = append(p.answers, answers...)
 }
 
-func (p *fakePrompts) handle(req terminal.PromptRequest) (string, bool) {
+var waitForCancel = str("<wait for cancel>")
+
+func (p *fakePrompts) handle(ctx context.Context, req terminal.PromptRequest) (string, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.requests = append(p.requests, req)
-	if len(p.answers) == 0 {
+	var a *string
+	if len(p.answers) > 0 {
+		a = p.answers[0]
+		p.answers = p.answers[1:]
+	}
+	p.mu.Unlock()
+	if a == waitForCancel {
+		<-ctx.Done()
 		return "", false
 	}
-	a := p.answers[0]
-	p.answers = p.answers[1:]
 	if a == nil {
 		return "", false
 	}
@@ -296,6 +303,51 @@ func TestGUIPrompts(t *testing.T) {
 		t.Errorf("Exec(keys change-pass) = %v, want canceled", err)
 	}
 	script(t, []line{{Expect: `Enter the passphrase for k1: \^C\r\n.*Aborted`}})
+	prompts.take()
+	waitReady(t, a)
+
+	// A prompt is canceled with its command, e.g. with CTRL-C. The names
+	// that the GUI passes after "--" may start with "-".
+	terminalIO.Reset()
+	prompts.answer(waitForCancel)
+	ch := execAsync(a, "keys", "change-pass", "--", "k1")
+	script(t, []line{
+		{Expect: `keys change-pass -- k1\r\nEnter the passphrase for k1: `},
+		{Type: "\x03", Expect: `\^C\r\n.*Aborted`},
+		// CTRL-C is also an empty command line.
+		{Expect: `(?s)` + prompt + `.*` + prompt},
+	})
+	if err := waitExec(t, ch); !errors.Is(err, context.Canceled) {
+		t.Errorf("Exec(keys change-pass) = %v, want canceled", err)
+	}
+	prompts.take()
+	waitReady(t, a)
+
+	// The keys of a locked agent are not shown.
+	prompts.answer(str("s3cr3t"))
+	if err := waitExec(t, execAsync(a, "agent", "add", "--", "k1")); err != nil {
+		t.Fatalf("Exec(agent add) = %v", err)
+	}
+	waitReady(t, a)
+	if s := a.State(); s.Agent.Locked || len(s.Agent.Keys) != 1 || len(s.Keys) != 1 || !s.Keys[0].InAgent {
+		t.Errorf("State() = %+v, want k1 in the agent", s)
+	}
+	prompts.answer(str("lock"))
+	if err := waitExec(t, execAsync(a, "agent", "lock")); err != nil {
+		t.Fatalf("Exec(agent lock) = %v", err)
+	}
+	waitReady(t, a)
+	if s := a.State(); !s.Agent.Locked || len(s.Agent.Keys) != 0 || len(s.Keys) != 1 || s.Keys[0].InAgent {
+		t.Errorf("State() = %+v, want a locked agent without keys", s)
+	}
+	prompts.answer(str("lock"))
+	if err := waitExec(t, execAsync(a, "agent", "unlock")); err != nil {
+		t.Fatalf("Exec(agent unlock) = %v", err)
+	}
+	waitReady(t, a)
+	if err := waitExec(t, execAsync(a, "agent", "remove", "--all")); err != nil {
+		t.Fatalf("Exec(agent remove --all) = %v", err)
+	}
 	prompts.take()
 	waitReady(t, a)
 

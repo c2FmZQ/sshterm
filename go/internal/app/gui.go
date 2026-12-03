@@ -37,7 +37,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"sync"
 	"syscall/js"
 	"unicode"
 
@@ -51,6 +53,9 @@ import (
 // ErrBusy is returned by Exec when the app is not at the command prompt, e.g.
 // because another command is running.
 var ErrBusy = errors.New("busy")
+
+// errInvalidCommand is returned by Exec when the command can't be run.
+var errInvalidCommand = errors.New("invalid command")
 
 // GUIState is a snapshot of the app's state for the graphical panel. It never
 // contains private key material.
@@ -112,6 +117,12 @@ type GUIAgentKey struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// GUIPromptHandler answers a prompt of a command that Exec runs, e.g. with a
+// dialog. It returns ok=false when the user cancels the prompt. ctx is
+// canceled when the command is, e.g. when the tab is closed: the handler
+// should then stop asking.
+type GUIPromptHandler func(ctx context.Context, req terminal.PromptRequest) (answer string, ok bool)
+
 type execRequest struct {
 	line string
 	done chan error
@@ -134,12 +145,12 @@ func (a *App) guiEnabled() bool {
 // Exec returns ErrBusy if the app is not at the command prompt.
 func (a *App) Exec(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("empty command")
+		return fmt.Errorf("%w: empty command", errInvalidCommand)
 	}
 	for _, arg := range args {
 		for _, r := range arg {
 			if unicode.IsControl(r) {
-				return fmt.Errorf("invalid character in %q", arg)
+				return fmt.Errorf("%w: invalid character in %q", errInvalidCommand, arg)
 			}
 		}
 	}
@@ -171,13 +182,13 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 // commands that Exec runs, e.g. with dialogs, instead of the terminal. The
 // commands that the user types always use the terminal. A nil handler
 // restores the default.
-func (a *App) SetGUIPromptHandler(h terminal.PromptHandler) {
+func (a *App) SetGUIPromptHandler(h GUIPromptHandler) {
 	a.execMu.Lock()
 	defer a.execMu.Unlock()
 	a.guiPrompt = h
 }
 
-func (a *App) guiPromptHandler() terminal.PromptHandler {
+func (a *App) guiPromptHandler() GUIPromptHandler {
 	a.execMu.Lock()
 	defer a.execMu.Unlock()
 	return a.guiPrompt
@@ -224,6 +235,36 @@ func (a *App) OnChange(f func(GUIState)) (cancel func()) {
 	}
 }
 
+// allApps are the apps that run in this page, one per tab. They share the SSH
+// agent, and their data when it is saved in the browser.
+var (
+	allAppsMu sync.Mutex
+	allApps   = make(map[*App]struct{})
+)
+
+func (a *App) register() (unregister func()) {
+	allAppsMu.Lock()
+	defer allAppsMu.Unlock()
+	allApps[a] = struct{}{}
+	return func() {
+		allAppsMu.Lock()
+		defer allAppsMu.Unlock()
+		delete(allApps, a)
+	}
+}
+
+// notifyOtherApps tells the listeners of the other apps in this page that
+// their state may have changed, e.g. after a command changed the SSH agent.
+func (a *App) notifyOtherApps() {
+	allAppsMu.Lock()
+	defer allAppsMu.Unlock()
+	for other := range allApps {
+		if other != a {
+			other.notifyChange()
+		}
+	}
+}
+
 // notifyChange tells the listeners that the state may have changed. Changes
 // that happen in quick succession are reported together.
 func (a *App) notifyChange() {
@@ -261,7 +302,11 @@ func (a *App) changeNotifier(ctx context.Context) {
 		}
 		a.listenersMu.Unlock()
 		for _, f := range listeners {
-			f(state)
+			// A listener may call javascript, which may throw.
+			jsutil.TryCatch(
+				func() { f(state) },
+				func(err any) { fmt.Fprintf(os.Stderr, "state listener: %v\n", err) },
+			)
 		}
 	}
 }
@@ -297,15 +342,19 @@ func (a *App) State() GUIState {
 	if kr, ok := globalAgent.(*keyRing); ok {
 		kr.mu.Lock()
 		state.Agent.Locked = kr.locked
-		for _, k := range kr.keys {
-			pub := rawPublicKey(k.signer)
-			fp := ssh.FingerprintSHA256(pub)
-			inAgent[fp] = true
-			state.Agent.Keys = append(state.Agent.Keys, GUIAgentKey{
-				Name:        k.comment,
-				Type:        pub.Type(),
-				Fingerprint: fp,
-			})
+		// Like the agent itself, don't reveal the keys while it is
+		// locked.
+		if !kr.locked {
+			for _, k := range kr.keys {
+				pub := rawPublicKey(k.signer)
+				fp := ssh.FingerprintSHA256(pub)
+				inAgent[fp] = true
+				state.Agent.Keys = append(state.Agent.Keys, GUIAgentKey{
+					Name:        k.comment,
+					Type:        pub.Type(),
+					Fingerprint: fp,
+				})
+			}
 		}
 		kr.mu.Unlock()
 	}
@@ -357,13 +406,17 @@ func (a *App) State() GUIState {
 // GUIBridge returns the javascript functions that the graphical panel uses:
 //
 //   - exec(argv): runs a command, see Exec. It returns a Promise that is
-//     rejected with the command's error.
+//     rejected with the command's error. The error's notRun property is true
+//     when the command didn't run, e.g. because another command is running.
+//     These errors are not shown in the terminal.
 //   - state(): returns a Promise for a snapshot of the state, see State.
 //   - onChange(cb): calls cb(state) when the state may have changed. It
 //     returns a function that unregisters cb.
-//   - onPrompt(cb): calls cb(request) to answer the prompts of the commands
-//     that exec runs, see terminal.PromptRequest. cb returns a Promise for
-//     the answer, a string, or null if the user canceled. It returns a
+//   - onPrompt(cb): calls cb(request, signal) to answer the prompts of the
+//     commands that exec runs, see terminal.PromptRequest. cb returns a
+//     Promise for the answer, a string, or null if the user canceled. signal
+//     is an AbortSignal that is aborted when the command is canceled, e.g.
+//     when the tab is closed: cb should then stop asking. onPrompt returns a
 //     function that unregisters cb.
 func (a *App) GUIBridge() map[string]any {
 	return map[string]any{
@@ -379,12 +432,28 @@ func (a *App) GUIBridge() map[string]any {
 					argv = append(argv, v.String())
 				}
 			}
-			return jsutil.NewPromise(func() (any, error) {
-				if len(argv) == 0 {
-					return nil, errors.New("exec: expected an array of strings")
-				}
-				return nil, a.Exec(context.Background(), argv)
+			var cb js.Func
+			cb = js.FuncOf(func(this js.Value, args []js.Value) any {
+				cb.Release()
+				resolve, reject := args[0], args[1]
+				go func() {
+					var err error
+					if len(argv) == 0 {
+						err = fmt.Errorf("%w: expected an array of strings", errInvalidCommand)
+					} else {
+						err = a.Exec(context.Background(), argv)
+					}
+					if err == nil {
+						resolve.Invoke()
+						return
+					}
+					e := jsutil.Error.New(err.Error())
+					e.Set("notRun", errors.Is(err, ErrBusy) || errors.Is(err, errInvalidCommand))
+					reject.Invoke(e)
+				}()
+				return nil
 			})
+			return jsutil.Promise.New(cb)
 		}),
 		"state": js.FuncOf(func(this js.Value, args []js.Value) any {
 			return jsutil.NewPromise(func() (any, error) {
@@ -416,16 +485,8 @@ func (a *App) GUIBridge() map[string]any {
 				return jsutil.Error.New("onPrompt: expected a function")
 			}
 			cb := args[0]
-			a.SetGUIPromptHandler(func(req terminal.PromptRequest) (string, bool) {
-				b, err := json.Marshal(req)
-				if err != nil {
-					return "", false
-				}
-				v, err := jsutil.Await(cb.Invoke(js.Global().Get("JSON").Call("parse", string(b))))
-				if err != nil || v.Type() != js.TypeString {
-					return "", false
-				}
-				return v.String(), true
+			a.SetGUIPromptHandler(func(ctx context.Context, req terminal.PromptRequest) (string, bool) {
+				return jsPrompt(ctx, cb, req)
 			})
 			var unregister js.Func
 			unregister = js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -435,6 +496,49 @@ func (a *App) GUIBridge() map[string]any {
 			})
 			return unregister
 		}),
+	}
+}
+
+// jsPrompt asks the javascript function cb to answer req. See onPrompt in
+// GUIBridge.
+func jsPrompt(ctx context.Context, cb js.Value, req terminal.PromptRequest) (answer string, ok bool) {
+	b, err := json.Marshal(req)
+	if err != nil {
+		return "", false
+	}
+	abort := js.Global().Get("AbortController").New()
+	stop := context.AfterFunc(ctx, func() { abort.Call("abort") })
+	defer stop()
+
+	var p js.Value
+	var threw bool
+	jsutil.TryCatch(
+		func() { p = cb.Invoke(js.Global().Get("JSON").Call("parse", string(b)), abort.Get("signal")) },
+		func(err any) {
+			fmt.Fprintf(os.Stderr, "prompt: %v\n", err)
+			threw = true
+		},
+	)
+	if threw {
+		return "", false
+	}
+	type result struct {
+		v   js.Value
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		v, err := jsutil.Await(p)
+		ch <- result{v, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", false
+	case r := <-ch:
+		if r.err != nil || r.v.Type() != js.TypeString {
+			return "", false
+		}
+		return r.v.String(), true
 	}
 }
 

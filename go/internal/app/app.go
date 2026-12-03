@@ -175,7 +175,7 @@ type App struct {
 	// guiPrompt, which answers the prompts of the commands that Exec runs.
 	execMu    sync.Mutex
 	execReq   *execRequest
-	guiPrompt terminal.PromptHandler
+	guiPrompt GUIPromptHandler
 	// listeners are notified when the state changes. See OnChange.
 	listenersMu   sync.Mutex
 	listeners     map[int]func(GUIState)
@@ -412,6 +412,7 @@ func (a *App) Run() error {
 		}
 	}()
 	go a.changeNotifier(ctx)
+	defer a.register()()
 
 	if a.cfg.AutoConnect != nil {
 		jsutil.TryCatch(
@@ -486,14 +487,11 @@ func (a *App) Run() error {
 			return err
 		}
 		a.cmdMu.Lock()
-		if req != nil {
-			// The prompts of the commands that the GUI runs are
-			// shown in dialogs, if the GUI can show them.
-			t.SetPromptHandler(a.guiPromptHandler())
-		}
-		cmdErr := a.runCommandLine(line, shortcuts, commandMap)
-		t.SetPromptHandler(nil)
+		cmdErr := a.runCommandLine(line, req != nil, shortcuts, commandMap)
 		a.cmdMu.Unlock()
+		// The command may have changed state that the tabs share, e.g.
+		// the SSH agent.
+		a.notifyOtherApps()
 		exit := errors.Is(cmdErr, errExit)
 		if exit {
 			cmdErr = nil
@@ -514,8 +512,9 @@ type shortcut struct {
 }
 
 // runCommandLine runs one command line typed at the command prompt. The
-// command's error is shown in the terminal, and returned.
-func (a *App) runCommandLine(line string, shortcuts map[string]shortcut, commandMap map[string]*cli.App) (cmdErr error) {
+// command's error is shown in the terminal, and returned. fromGUI is true
+// when the command was started by the graphical panel with Exec.
+func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]shortcut, commandMap map[string]*cli.App) (cmdErr error) {
 	t := a.term
 	args, _ := shellwords.Parse(line)
 	if len(args) == 0 {
@@ -568,6 +567,14 @@ func (a *App) runCommandLine(line string, shortcuts map[string]shortcut, command
 			func() { // try
 				ctx, cancel := context.WithCancel(a.ctx)
 				defer a.ctrlC(cancel)()
+				if h := a.guiPromptHandler(); fromGUI && h != nil {
+					// The prompts of the commands that the GUI
+					// runs are shown in dialogs.
+					t.SetPromptHandler(func(req terminal.PromptRequest) (string, bool) {
+						return h(ctx, req)
+					})
+					defer t.SetPromptHandler(nil)
+				}
 				a.ssoDeclined = false
 				if err := cmd.RunContext(ctx, args); err != nil {
 					cmdErr = err
@@ -649,6 +656,8 @@ func (a *App) onBroadcastDBChange(_ js.Value, args []js.Value) any {
 	if t.After(globalLastDBChange) {
 		globalLastDBChange = *t
 	}
+	// Another tab or window changed the data. State reloads it.
+	a.notifyChange()
 	return nil
 }
 
