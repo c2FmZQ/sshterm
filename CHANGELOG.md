@@ -6,6 +6,10 @@
 
 * Add an optional graphical command panel, with menus and dialogs to manage keys, the SSH agent, endpoints, known hosts, certificate authorities, the database, and settings, and a form to start `ssh` and `sftp` connections. Turn it on with `set gui on` (or `ALT-G`), or with `"gui": true` in `config.json`. Every action runs the equivalent CLI command at the prompt, where it is shown and added to the command history. The passphrases, confirmations, and host key choices of these commands are asked in dialogs.
 
+### :wrench: Bug fixes
+
+* Allow `UDPv4` and `UDPv6` PROXY protocol v2 headers in `sshterm-server` `--jump-proxy-protocol` so proxies forwarding QUIC connections (such as `tlsproxy`) are accepted and preserve the client IP.
+
 ## v0.14.0
 
 ### :star2: New features

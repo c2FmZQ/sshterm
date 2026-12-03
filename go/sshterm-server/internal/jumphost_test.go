@@ -1858,8 +1858,9 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		t.Error("expected malformed PROXY header to fail")
 	}
 
-	// 3f. Non-TCP PROXY v2 headers (UDPv4, UDPv6, UnixStream, UnixDatagram) are rejected.
-	makeNonTCPV2Header := func(proto proxyproto.AddressFamilyAndProtocol, src, dst net.Addr) []byte {
+	// 3f. UDP PROXY v2 headers (UDPv4, UDPv6, e.g. QUIC forwarded by tlsproxy)
+	// are accepted and report the client's IP for logging and source-address.
+	makeProtoV2Header := func(proto proxyproto.AddressFamilyAndProtocol, src, dst net.Addr) []byte {
 		hdr := &proxyproto.Header{
 			Version:           2,
 			Command:           proxyproto.PROXY,
@@ -1873,19 +1874,48 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		}
 		return b
 	}
+	for _, tc := range []struct {
+		name     string
+		hdrBytes []byte
+		goodCIDR string
+		badCIDR  string
+	}{
+		{
+			name:     "UDPv4",
+			hdrBytes: makeProtoV2Header(proxyproto.UDPv4, &net.UDPAddr{IP: net.ParseIP("198.51.100.77"), Port: 44445}, &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2222}),
+			goodCIDR: "198.51.100.0/24",
+			badCIDR:  "127.0.0.0/8",
+		},
+		{
+			name:     "UDPv6",
+			hdrBytes: makeProtoV2Header(proxyproto.UDPv6, &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 44446}, &net.UDPAddr{IP: net.ParseIP("::1"), Port: 2222}),
+			goodCIDR: "2001:db8::/32",
+			badCIDR:  "127.0.0.0/8",
+		},
+	} {
+		if c, err := dialWithRawHeader(addrTrusted, tc.hdrBytes, pubTrusted, mintSourceCert(tc.badCIDR)); err == nil {
+			c.Close()
+			t.Errorf("expected PROXY v2 %s header not to match %s", tc.name, tc.badCIDR)
+		}
+		if c, err := dialWithRawHeader(addrTrusted, tc.hdrBytes, pubTrusted, mintSourceCert(tc.goodCIDR)); err != nil {
+			t.Errorf("expected PROXY v2 %s header to match %s: %v", tc.name, tc.goodCIDR, err)
+		} else {
+			c.Close()
+		}
+	}
+
+	// 3g. Unix socket PROXY v2 headers (UnixStream, UnixDatagram) are rejected.
 	for name, hdrBytes := range map[string][]byte{
-		"UDPv4":        makeNonTCPV2Header(proxyproto.UDPv4, &net.UDPAddr{IP: net.ParseIP("198.51.100.42"), Port: 44444}, &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 2222}),
-		"UDPv6":        makeNonTCPV2Header(proxyproto.UDPv6, &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 44444}, &net.UDPAddr{IP: net.ParseIP("::1"), Port: 2222}),
-		"UnixStream":   makeNonTCPV2Header(proxyproto.UnixStream, &net.UnixAddr{Net: "unix", Name: "198.51.100.42"}, &net.UnixAddr{Net: "unix", Name: "/tmp/dst.sock"}),
-		"UnixDatagram": makeNonTCPV2Header(proxyproto.UnixDatagram, &net.UnixAddr{Net: "unixgram", Name: "198.51.100.42"}, &net.UnixAddr{Net: "unixgram", Name: "/tmp/dst.sock"}),
+		"UnixStream":   makeProtoV2Header(proxyproto.UnixStream, &net.UnixAddr{Net: "unix", Name: "198.51.100.42"}, &net.UnixAddr{Net: "unix", Name: "/tmp/dst.sock"}),
+		"UnixDatagram": makeProtoV2Header(proxyproto.UnixDatagram, &net.UnixAddr{Net: "unixgram", Name: "198.51.100.42"}, &net.UnixAddr{Net: "unixgram", Name: "/tmp/dst.sock"}),
 	} {
 		if c, err := dialWithRawHeader(addrTrusted, hdrBytes, pubTrusted, mintSourceCert("")); err == nil {
 			c.Close()
-			t.Errorf("expected non-TCP PROXY v2 %s header to be rejected", name)
+			t.Errorf("expected Unix PROXY v2 %s header to be rejected", name)
 		}
 		if c, err := dialWithRawHeader(addrTrusted, hdrBytes, pubTrusted, mintSourceCert("198.51.100.0/24")); err == nil {
 			c.Close()
-			t.Errorf("expected non-TCP PROXY v2 %s header not to match source-address", name)
+			t.Errorf("expected Unix PROXY v2 %s header not to match source-address", name)
 		}
 	}
 
@@ -1895,6 +1925,12 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 	}
 	if !strings.Contains(logs, "client=198.51.100.42:44444") {
 		t.Errorf("expected logs to contain client=198.51.100.42:44444, got:\n%s", logs)
+	}
+	if !strings.Contains(logs, "client=198.51.100.77:44445") {
+		t.Errorf("expected logs to contain client=198.51.100.77:44445, got:\n%s", logs)
+	}
+	if !strings.Contains(logs, "client=[2001:db8::1]:44446") {
+		t.Errorf("expected logs to contain client=[2001:db8::1]:44446, got:\n%s", logs)
 	}
 	if !strings.Contains(logs, "client=unknown(via 127.0.0.1:") {
 		t.Errorf("expected logs to contain client=unknown(via 127.0.0.1:...), got:\n%s", logs)
