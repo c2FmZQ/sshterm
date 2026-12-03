@@ -458,6 +458,12 @@ test('panel opens when the user turns it on', async t => {
   assert.ok(isOpen(panel), 'open');
   assert.ok(!panel.toggleButton.hidden, 'toggle');
   assert.equal(panel.toggleButton.getAttribute('aria-expanded'), 'true');
+  // It has the focus, so that Escape closes it.
+  assert.equal(document.activeElement, panel.element.querySelector('button.close'), 'focus');
+  panel.element.querySelector('button.close').dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.ok(!isOpen(panel), 'open after Escape');
+  panel.setOpen(true);
 
   // It stays open.
   setState(state({ ready: false }));
@@ -735,14 +741,30 @@ test('run shows the errors', async t => {
   await waitFor(() => status(panel).textContent === 'busy', 'error');
   assert.ok(isOpen(panel), 'open');
 
-  // Unless the user switched tabs.
+  // The status is about the current tab: the errors of a command that the
+  // user left in another tab aren't shown, and the panel stays closed.
   let reject;
   app.result = () => new Promise((_, r) => { reject = r; });
   button(section(panel, 'Settings'), 'Help').click();
+  assert.equal(status(panel).textContent, 'Running: help');
   panel.setScreen({ app: new FakeApp(), term: fakeTerm(), state: state() });
+  assert.equal(status(panel).textContent, '');
   reject(notRunError('busy'));
-  await waitFor(() => status(panel).textContent === 'busy', 'error');
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(status(panel).textContent, '');
   assert.ok(!isOpen(panel), 'open');
+});
+
+test('run shows the result only in the tab of the command', async t => {
+  const { panel, app } = setup(t);
+  let resolve;
+  app.result = () => new Promise(r => { resolve = r; });
+  panel.setOpen(true);
+  button(section(panel, 'Settings'), 'Help').click();
+  panel.setScreen({ app: new FakeApp(), term: fakeTerm(), state: state() });
+  resolve();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(status(panel).textContent, '');
 });
 
 test('run refuses to run when the tab is not ready', async t => {

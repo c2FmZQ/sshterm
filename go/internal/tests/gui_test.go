@@ -34,10 +34,12 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall/js"
 	"testing"
 	"time"
 
 	"github.com/c2FmZQ/sshterm/internal/app"
+	"github.com/c2FmZQ/sshterm/internal/indexeddb"
 	"github.com/c2FmZQ/sshterm/internal/terminal"
 )
 
@@ -499,6 +501,9 @@ func TestEmptyNames(t *testing.T) {
 		{Expect: prompt},
 		{Type: "keys import ' '\n", Expect: "empty key name"},
 		{Expect: prompt},
+		// Refused before the security key is touched.
+		{Type: "keys discover ' '\n", Expect: "empty key name"},
+		{Expect: prompt},
 		{Type: "ca import ' ' test-server\n", Expect: "empty authority name"},
 		{Expect: prompt},
 		{Type: "ep add ' ' ./websocket\n", Expect: "invalid endpoint name"},
@@ -733,9 +738,76 @@ func TestThemeResetByWipe(t *testing.T) {
 		{Type: "db wipe\n", Expect: `Continue\?`},
 		{Type: "Y\n", Expect: prompt},
 	})
+	// db wipe resets the colors itself: without the GUI bridge, nothing
+	// else does before State is called.
+	if bg := background(); bg != "black" {
+		t.Errorf("background = %q after wipe, before State, want black", bg)
+	}
 	waitReady(t, a)
 	if got, bg := a.State().Theme, background(); got != "" || bg != "black" {
 		t.Errorf("Theme = %q, background = %q after wipe, want \"\", black", got, bg)
+	}
+	script(t, []line{{Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+// The entries that another tab deletes go away in this tab: the theme, and
+// the endpoints.
+func TestRefreshDeletedByOtherTab(t *testing.T) {
+	cfg := *appConfig
+	// A new database, without the settings of the other tests.
+	cfg.DBName = fmt.Sprintf("sshtermtest-refresh-%d", time.Now().UnixNano())
+	cfg.Persist = new(true)
+	a, err := app.New(&cfg)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "set theme light\n", Expect: prompt},
+		{Type: "ep add other ./websocket\n", Expect: prompt},
+	})
+	waitReady(t, a)
+	if s := a.State(); s.Theme != "light" || len(s.Endpoints) != 1 {
+		t.Fatalf("Theme = %q, Endpoints = %+v, want light and one endpoint", s.Theme, s.Endpoints)
+	}
+
+	// The other tab deletes them, and tells this one.
+	db, err := indexeddb.New(cfg.DBName)
+	if err != nil {
+		t.Fatalf("indexeddb.New: %v", err)
+	}
+	for _, key := range []string{"params", "endpoints"} {
+		if err := db.Set(key, map[string]any{}); err != nil {
+			t.Fatalf("Set(%q): %v", key, err)
+		}
+	}
+	db.Close()
+	bc := js.Global().Get("BroadcastChannel").New("update:" + cfg.DBName)
+	defer bc.Call("close")
+	ts, _ := time.Now().UTC().Add(time.Second).MarshalText()
+	bc.Call("postMessage", string(ts))
+
+	var s app.GUIState
+	for range 100 {
+		if s = a.State(); s.Theme == "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s.Theme != "" || len(s.Endpoints) != 0 {
+		t.Errorf("Theme = %q, Endpoints = %+v after the other tab deleted them, want none", s.Theme, s.Endpoints)
+	}
+	if bg := cfg.Term.Get("options").Get("theme").Get("background").String(); bg != "black" {
+		t.Errorf("background = %q, want black", bg)
 	}
 	script(t, []line{{Type: "exit\n"}})
 	if err := <-result; err != nil {

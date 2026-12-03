@@ -309,6 +309,25 @@ func (a *App) initDB() error {
 	return a.refreshDB()
 }
 
+// loadMap replaces *m with the map saved under key, so that the entries that
+// another tab deleted go away: json.Unmarshal into an existing map only adds
+// to it. *m is kept if nothing is saved under key, e.g. when the database was
+// just created by `db persist on`.
+func loadMap[V any](db *indexeddb.DB, key string, m *map[string]V) error {
+	var v map[string]V
+	if err := db.Get(key, &v); err != nil {
+		if err == indexeddb.ErrNotFound {
+			return nil
+		}
+		return err
+	}
+	if v == nil {
+		v = make(map[string]V)
+	}
+	*m = v
+	return nil
+}
+
 func (a *App) refreshDB() error {
 	if a.db == nil || !a.data.Persist {
 		return nil
@@ -318,13 +337,13 @@ func (a *App) refreshDB() error {
 	} else {
 		a.lastDBRefresh = ts
 	}
-	if err := a.db.Get("authorities", &a.data.Authorities); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "authorities", &a.data.Authorities); err != nil {
 		return fmt.Errorf("authorities load: %w", err)
 	}
-	if err := a.db.Get("endpoints", &a.data.Endpoints); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "endpoints", &a.data.Endpoints); err != nil {
 		return fmt.Errorf("endpoints load: %w", err)
 	}
-	if err := a.db.Get("hosts", &a.data.Hosts); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "hosts", &a.data.Hosts); err != nil {
 		return fmt.Errorf("hosts load: %w", err)
 	}
 	// The agent holds references to keys. Keep the existing key objects so
@@ -357,7 +376,7 @@ func (a *App) refreshDB() error {
 			}
 		}
 	}
-	if err := a.db.Get("params", &a.data.Params); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "params", &a.data.Params); err != nil {
 		return fmt.Errorf("params load: %w", err)
 	}
 	for k, v := range a.data.Endpoints {

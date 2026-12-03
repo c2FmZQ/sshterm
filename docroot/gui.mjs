@@ -337,6 +337,8 @@ export class GuiPanel {
     if (screen !== this.screen) {
       // Switching to a tab where the panel is on doesn't open it.
       this.lastGui = screen?.state ? !!screen.state.gui : undefined;
+      // The status is about the previous tab.
+      this.setStatus('');
     }
     this.screen = screen;
     this.update();
@@ -367,16 +369,21 @@ export class GuiPanel {
     const state = this.state;
     // Until the tab reports its state, the panel is hidden.
     const gui = !!state?.gui;
+    let opened = false;
     if (!gui) {
       this.open = false;
-    } else if (this.lastGui === false) {
+    } else if (this.lastGui === false && !this.open) {
       // The user just turned on the panel.
-      this.open = true;
+      this.open = opened = true;
     }
     if (state) this.lastGui = gui;
     this.toggleButton.hidden = !gui;
     this.toggleButton.setAttribute('aria-expanded', this.open ? 'true' : 'false');
     this.root.hidden = !this.open;
+    // The panel covers the terminal, so it takes the keys, e.g. Escape to
+    // close it. If another window turned it on, this window doesn't have the
+    // focus, and the panel only has it when the user comes back.
+    if (opened) this.closeButton.focus();
   }
 
   // prompt answers a prompt of a command that the panel started, see
@@ -441,15 +448,19 @@ export class GuiPanel {
     // The panel covers the terminal, where the command runs.
     this.setOpen(false);
     this.setStatus('Running: ' + argv.join(' '));
+    // The panel is shared by the tabs: the user may have switched to another
+    // tab while the command ran, and its result isn't about that tab.
     try {
       await screen.app.exec(argv);
-      this.setStatus('Done: ' + argv.join(' '), 'ok');
+      if (this.screen === screen) this.setStatus('Done: ' + argv.join(' '), 'ok');
       return true;
     } catch (err) {
-      this.setStatus(err.message, 'error');
-      if (err.notRun && this.screen === screen) {
-        // The terminal doesn't show this error.
-        this.setOpen(true);
+      if (this.screen === screen) {
+        this.setStatus(err.message, 'error');
+        if (err.notRun) {
+          // The terminal doesn't show this error.
+          this.setOpen(true);
+        }
       }
       return false;
     }

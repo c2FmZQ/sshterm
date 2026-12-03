@@ -227,6 +227,9 @@ func (a *App) keysCommand() *cli.App {
 					}
 					name := ctx.Args().Get(0)
 					// Checked before the security key is touched.
+					if ctx.Args().Len() == 1 && strings.TrimSpace(name) == "" {
+						return errors.New("empty key name")
+					}
 					idp := a.keyIDP(ctx.String("idp"))
 					if idp != "" {
 						if err := checkIDP(idp); err != nil {
@@ -244,7 +247,7 @@ func (a *App) keysCommand() *cli.App {
 					if name == "" {
 						// discoveredName comes from the authenticator, so it is
 						// offered as a default rather than used outright.
-						dflt := discoveredName
+						dflt := strings.TrimSpace(discoveredName)
 						if dflt == "" {
 							dflt = "default"
 						}
