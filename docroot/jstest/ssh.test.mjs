@@ -27,7 +27,7 @@
 // replace it with fake apps. The xterm workarounds, the toasts, and pasting
 // are tested by the wasm tests, in go/internal/tests.
 
-import { TabManager, sanitizeTitle } from '../ssh.mjs';
+import { TabManager, sanitizeTitle, tabShortcut } from '../ssh.mjs';
 import { test, assert, waitFor, sleep } from './runner.mjs';
 import {
   FakeApp, button, closeDialogs, fill, input, openDialog, state, submit, title,
@@ -217,6 +217,69 @@ test('TabManager opens the panel with the shortcut of the selected tab', async t
   apps[1].open();
   assert.ok(!tm.gui.element.hidden, 'not opened by tab 2');
   assert.equal(document.activeElement, tm.gui.connectUser, 'focus');
+});
+
+test('tabShortcut', async () => {
+  const key = (key, opts = {}) => tabShortcut(new KeyboardEvent('keydown', { key, altKey: true, ...opts }));
+  assert.equal(key('='), 'new');
+  assert.equal(key('+', { shiftKey: true }), 'new');
+  assert.equal(key('+', { code: 'NumpadAdd' }), 'new');
+  // The Option key of a Mac changes the key.
+  assert.equal(key('≠', { code: 'Equal' }), 'new');
+  assert.equal(key('ArrowRight', { shiftKey: true }), 'next');
+  assert.equal(key('ArrowLeft', { shiftKey: true }), 'previous');
+
+  assert.equal(key('ArrowRight'), null);
+  assert.equal(key('=', { altKey: false }), null);
+  assert.equal(key('=', { ctrlKey: true }), null);
+  assert.equal(key('=', { metaKey: true }), null);
+  assert.equal(key('ArrowLeft', { shiftKey: true, ctrlKey: true }), null);
+  assert.equal(key('a'), null);
+});
+
+test('TabManager has keyboard shortcuts for the tabs', async t => {
+  const apps = fakeApps(t);
+  const { tm, parent } = tabs(t, apps);
+  await waitFor(() => apps[0]?.change, 'the app');
+  apps[0].change(state());
+  // press sends a key to the terminal of the selected tab, and returns
+  // whether the tabs took it.
+  const press = (key, opts = {}) => {
+    const id = selected(tm)[0].replace('button-', 'screen-');
+    const e = new KeyboardEvent('keydown', { key, altKey: true, bubbles: true, cancelable: true, ...opts });
+    parent.querySelector(`#${id} .xterm-helper-textarea`).dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  assert.equal(tm.addButton.title, 'New tab (Alt+=)');
+
+  // With one tab, the keys that select a tab go to the terminal.
+  assert.ok(!press('ArrowRight', { shiftKey: true }), 'next with one tab');
+
+  assert.ok(press('='), 'new tab');
+  await waitFor(() => apps[1]?.change, 'the second app');
+  apps[1].change(state());
+  assert.deepEqual(selected(tm), ['button-2']);
+  // Holding the keys doesn't open more tabs.
+  assert.ok(press('=', { repeat: true }), 'repeat');
+  await sleep(50);
+  assert.equal(apps.length, 2, 'tabs');
+
+  assert.ok(press('ArrowRight', { shiftKey: true }), 'next');
+  assert.deepEqual(selected(tm), ['button-1']);
+  assert.ok(press('ArrowLeft', { shiftKey: true }), 'previous');
+  assert.deepEqual(selected(tm), ['button-2']);
+  assert.ok(press('ArrowLeft', { shiftKey: true }), 'previous');
+  assert.deepEqual(selected(tm), ['button-1']);
+  assert.ok(!press('a'), 'a');
+
+  // The user turned off the shortcuts.
+  apps[0].change(state({ gui: false, shortcuts: false }));
+  assert.equal(tm.addButton.title, 'New tab');
+  assert.ok(!press('='), 'new tab while off');
+  assert.ok(!press('ArrowRight', { shiftKey: true }), 'next while off');
+  await sleep(50);
+  assert.equal(apps.length, 2, 'tabs');
+  assert.deepEqual(selected(tm), ['button-1']);
 });
 
 test('TabManager closes the tab when the app exits', async t => {

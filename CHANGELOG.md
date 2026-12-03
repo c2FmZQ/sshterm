@@ -5,6 +5,8 @@
 ### :star2: New features
 
 * Add an optional graphical command panel, with menus and dialogs to manage keys, the SSH agent, endpoints, known hosts, certificate authorities, the database, and settings, and a form to start `ssh` and `sftp` connections. Turn it on with `set gui on` (or `ALT-G`), or with `"gui": true` in `config.json`, and open it with the ☰ button or `ALT-C`. Every action runs the equivalent CLI command at the prompt, where it is shown and added to the command history. The passphrases, confirmations, and host key choices of these commands are asked in dialogs.
+* Add keyboard shortcuts for the tabs, which also work during SSH sessions: `ALT-+` or `ALT-=` opens a new tab, and `ALT-SHIFT-RIGHT` and `ALT-SHIFT-LEFT` select the next and previous tabs.
+* Add `set shortcuts [on|off|toggle]` to turn off all the keyboard shortcuts, e.g. when they interfere with an application.
 
 ### :wrench: Bug fixes
 

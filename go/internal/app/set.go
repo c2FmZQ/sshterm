@@ -46,6 +46,15 @@ func (a *App) defaultJumpHosts() string {
 	return jh
 }
 
+// shortcutsEnabled returns whether the keyboard shortcuts are on: the ones
+// at the command prompt, and the ones of the tabs, see tabShortcuts.
+func (a *App) shortcutsEnabled() bool {
+	if v, ok := a.data.Params["shortcuts"].(bool); ok {
+		return v
+	}
+	return true
+}
+
 func (a *App) setTheme(t string) {
 	var bg, fg string
 	switch t {
@@ -71,7 +80,7 @@ func (a *App) setCommand() *cli.App {
 	ret := &cli.App{
 		Name:            "set",
 		Usage:           "Set parameters",
-		UsageText:       "set <gui|jump-hosts|theme>",
+		UsageText:       "set <gui|jump-hosts|shortcuts|theme>",
 		Description:     "The set command is used to change app parameters.",
 		HideHelpCommand: true,
 		Commands: []*cli.Command{
@@ -146,6 +155,44 @@ func (a *App) setCommand() *cli.App {
 						a.term.Printf("Default jump hosts: %s\n", jh)
 					} else {
 						a.term.Printf("Default jump hosts: <none>\n")
+					}
+					return nil
+				},
+			},
+			{
+				Name:      "shortcuts",
+				Usage:     "Turn the keyboard shortcuts on or off.",
+				UsageText: "set shortcuts [on|off|toggle]",
+				Description: "The keyboard shortcuts are listed by \"help shortcuts\". The shortcuts\n" +
+					"of the tabs also work during SSH sessions, where they take the keys\n" +
+					"away from the remote applications. Turn them off if they interfere.",
+				Action: func(ctx *cli.Context) error {
+					if ctx.Args().Len() > 1 {
+						cli.ShowSubcommandHelp(ctx)
+						return nil
+					}
+					if ctx.Args().Len() == 1 {
+						var v bool
+						switch ctx.Args().Get(0) {
+						case "on":
+							v = true
+						case "off":
+							v = false
+						case "toggle":
+							v = !a.shortcutsEnabled()
+						default:
+							cli.ShowSubcommandHelp(ctx)
+							return nil
+						}
+						a.data.Params["shortcuts"] = v
+						if err := a.saveParams(true); err != nil {
+							return err
+						}
+					}
+					if a.shortcutsEnabled() {
+						a.term.Printf("Shortcuts are on\n")
+					} else {
+						a.term.Printf("Shortcuts are off\n")
 					}
 					return nil
 				},

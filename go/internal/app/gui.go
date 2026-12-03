@@ -63,6 +63,10 @@ var errInvalidCommand = errors.New("invalid command")
 type GUIState struct {
 	// GUI is true when the graphical panel should be shown.
 	GUI bool `json:"gui"`
+	// Shortcuts is true when the keyboard shortcuts are on. The page
+	// handles the shortcuts of the tabs. It is set even while the GUI is
+	// off.
+	Shortcuts bool `json:"shortcuts"`
 	// Ready is true when the app is at the command prompt, i.e. Exec can
 	// run a command.
 	Ready         bool   `json:"ready"`
@@ -250,7 +254,7 @@ func (a *App) takeExecRequest(line string, readErr error) *execRequest {
 
 // SetChangeListener sets f to be called with a new snapshot of the state when
 // the state may have changed, and once now. While the GUI is off, the snapshot
-// only has GUI=false. A nil f removes the listener.
+// only has GUI=false and Shortcuts. A nil f removes the listener.
 func (a *App) SetChangeListener(f func(GUIState)) {
 	a.guiMu.Lock()
 	defer a.guiMu.Unlock()
@@ -312,11 +316,11 @@ func (a *App) changeNotifier(ctx context.Context) {
 		if f == nil {
 			continue
 		}
-		// While the GUI is off, the panel only needs to know that. The
-		// params, which have the gui setting, may have been changed by
-		// another tab.
+		// While the GUI is off, the page only needs to know that, and
+		// whether the shortcuts are on. The params, which have these
+		// settings, may have been changed by another tab.
 		a.tryRefreshDB()
-		state := GUIState{}
+		state := GUIState{Shortcuts: a.shortcutsEnabled()}
 		if a.guiEnabled() {
 			state = a.State()
 		}
@@ -343,6 +347,7 @@ func (a *App) State() GUIState {
 
 	state := GUIState{
 		GUI:           a.guiEnabled(),
+		Shortcuts:     a.shortcutsEnabled(),
 		Ready:         a.atPrompt.Load() && !a.inShell.Load() && a.cfg.AutoConnect == nil,
 		Version:       a.cfg.Version,
 		Persist:       a.data.Persist,

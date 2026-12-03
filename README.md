@@ -322,6 +322,32 @@ The optional command panel, turned on with `set gui on` (or `"gui": true` in `co
 
 The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. When a command that the panel started needs more input, e.g. a passphrase, a confirmation, or whether to trust a host key, it asks in a dialog. The questions and answers are also shown in the terminal, except secrets. Commands that you type always ask in the terminal. The panel is disabled while a command or a session is running in the current tab.
 
+### Keyboard Shortcuts
+
+At the `sshterm>` prompt:
+
+| Keys | Action |
+| --- | --- |
+| `CTRL-L` | `clear` |
+| `CTRL-R` | `reload` |
+| `ALT-H` | `help shortcuts` |
+| `ALT-G` | `set gui toggle` |
+| `ALT-C` | Open the command panel, in the connect form |
+| `ALT-P` | `db persist toggle` |
+| `ALT-B` | `db restore` |
+| `CTRL-ALT-B` | `db backup` |
+| `CTRL-ALT-W` | `db wipe` |
+
+In the tabs, also during SSH sessions:
+
+| Keys | Action |
+| --- | --- |
+| `ALT-+` or `ALT-=` | Open a new tab |
+| `ALT-SHIFT-RIGHT` | Select the next tab |
+| `ALT-SHIFT-LEFT` | Select the previous tab |
+
+The tab shortcuts take these keys away from the applications that run in the SSH sessions. With only one tab, `ALT-SHIFT-RIGHT` and `ALT-SHIFT-LEFT` go to the application. If the shortcuts interfere with an application, turn them all off with `set shortcuts off`.
+
 ### Command Reference
 
 Here is a list of all available commands. Most commands follow a `command <sub-command> [arguments]` pattern.
@@ -409,6 +435,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 
 *   `set gui [on|off|toggle]` - Shows or hides the graphical command panel (also `ALT-G`).
 *   `set jump-hosts [<jump-hosts>|none]` - Sets or shows the default jump hosts.
+*   `set shortcuts [on|off|toggle]` - Turns the keyboard shortcuts on or off.
 *   `set theme <light|dark|green>` - Sets the color theme.
 *   `clear` - Clears the terminal screen.
 *   `reload` - Reloads the application page.

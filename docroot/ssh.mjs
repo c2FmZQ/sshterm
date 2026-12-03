@@ -167,6 +167,20 @@ class TerminalManager {
   }
 }
 
+// tabShortcut returns the action of the keyboard shortcut of the tabs that
+// the key event e is, 'new', 'next', or 'previous', or null if it isn't one:
+// ALT-+ or ALT-= opens a new tab, ALT-SHIFT-RIGHT and ALT-SHIFT-LEFT select the
+// next and previous tabs. The app lists them in "help shortcuts".
+export function tabShortcut(e) {
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
+  if (e.shiftKey && e.key === 'ArrowRight') return 'next';
+  if (e.shiftKey && e.key === 'ArrowLeft') return 'previous';
+  // The code is the key's position, for the keyboards where ALT changes
+  // e.key, e.g. the Option key of a Mac.
+  if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') return 'new';
+  return null;
+}
+
 export class TabManager {
   constructor(parent) {
     this.parent = parent;
@@ -180,7 +194,43 @@ export class TabManager {
     this.gui = new GuiPanel();
     this.parent.after(this.gui.element);
 
+    // The shortcuts of the tabs work in the terminals, also during SSH
+    // sessions: the keys are taken before the terminal gets them.
+    this.parent.addEventListener('keydown', e => this.onKeyDown(e), true);
+
     this.init();
+  }
+
+  // shortcutsEnabled returns whether the user turned off the keyboard
+  // shortcuts, with "set shortcuts off". They are on until the selected tab
+  // reports its state.
+  shortcutsEnabled() {
+    const screen = Object.values(this.screens).find(s => s.selected);
+    return screen?.state?.shortcuts !== false;
+  }
+
+  onKeyDown(e) {
+    const action = tabShortcut(e);
+    if (!action || !this.shortcutsEnabled()) return;
+    const ids = Object.keys(this.screens);
+    if (action === 'new') {
+      // Holding the keys doesn't open more tabs.
+      if (!e.repeat) this.addScreen();
+    } else {
+      // With one tab, the keys go to the terminal.
+      if (ids.length < 2) return;
+      const i = ids.findIndex(id => this.screens[id].selected);
+      const step = action === 'next' ? 1 : -1;
+      this.selectScreen(ids[(i + step + ids.length) % ids.length]);
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  // updateHints shows the shortcuts in the tooltips, when they are on.
+  updateHints() {
+    if (!this.addButton) return;
+    this.addButton.title = this.shortcutsEnabled() ? 'New tab (Alt+=)' : 'New tab';
   }
 
   async init() {
@@ -201,6 +251,7 @@ export class TabManager {
     this.screens[id].terminalManager.getTerm().focus();
     document.querySelector('head title').textContent = this.screens[id].title;
     this.gui.setScreen(this.screens[id]);
+    this.updateHints();
   }
 
   async addScreen() {
@@ -304,7 +355,10 @@ export class TabManager {
       screen.term = term;
       screen.unsubscribe = app.onChange(state => {
         screen.state = state;
-        if (screen.selected) this.gui.setScreen(screen);
+        if (screen.selected) {
+          this.gui.setScreen(screen);
+          this.updateHints();
+        }
       });
       // The prompts of the commands that the panel starts are shown in
       // dialogs, over the tab where the command runs.

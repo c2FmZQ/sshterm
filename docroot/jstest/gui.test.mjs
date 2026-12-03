@@ -593,7 +593,7 @@ test('panel shows the endpoints, hosts, and authorities', async t => {
 });
 
 test('panel shows the settings and the connect options', async t => {
-  const { panel } = setup(t, fullState({ theme: 'green', persist: true, persistLocked: true, jumpHosts: 'ep2' }));
+  const { panel, setState } = setup(t, fullState({ theme: 'green', persist: true, persistLocked: true, jumpHosts: 'ep2' }));
   assert.equal(panel.element.querySelector('.version').textContent, 'v1.2.3');
   assert.equal(panel.element.dataset.theme, 'green');
   assert.equal(field(panel, 'Settings', 'Theme').value, 'green');
@@ -602,6 +602,8 @@ test('panel shows the settings and the connect options', async t => {
   assert.ok(persist.checked, 'persist');
   // The config sets it.
   assert.ok(persist.disabled, 'persist is enabled');
+  const shortcuts = field(panel, 'Settings', 'Keyboard shortcuts');
+  assert.ok(shortcuts.checked, 'shortcuts');
 
   const options = e => [...e.options].map(o => o.value);
   assert.deepEqual(options(field(panel, 'Connect', 'Key')), ['', 'k1', 'k2']);
@@ -612,6 +614,9 @@ test('panel shows the settings and the connect options', async t => {
   assert.deepEqual(options(jump.list), ['none', 'ep1', 'ep2']);
   assert.equal(jump.placeholder, 'ep2');
   assert.equal(field(panel, 'Settings', 'Default jump hosts').list, jump.list);
+
+  setState(fullState({ shortcuts: false }));
+  assert.ok(!shortcuts.checked, 'shortcuts');
 });
 
 test('panel disables the commands while a command runs', async t => {
@@ -1005,6 +1010,12 @@ test('database and settings commands', async t => {
   theme.value = 'light';
   await expectRun(app, () => theme.dispatchEvent(new Event('change')), ['set', 'theme', 'light']);
 
+  const shortcuts = field(panel, 'Settings', 'Keyboard shortcuts');
+  shortcuts.checked = false;
+  await expectRun(app, () => shortcuts.dispatchEvent(new Event('change')), ['set', 'shortcuts', 'off']);
+  shortcuts.checked = true;
+  await expectRun(app, () => shortcuts.dispatchEvent(new Event('change')), ['set', 'shortcuts', 'on']);
+
   const jumpHosts = field(panel, 'Settings', 'Default jump hosts');
   jumpHosts.value = ' ep1,ep2 ';
   await expectRun(app, () => button(settings, 'Save').click(), ['set', 'jump-hosts', 'ep1,ep2']);
@@ -1038,4 +1049,11 @@ test('settings show the saved value after a failed command', async t => {
   await waitFor(() => app.calls.length === 2, 'command');
   await sleep(10);
   assert.equal(theme.value, 'dark', 'theme');
+
+  const shortcuts = field(panel, 'Settings', 'Keyboard shortcuts');
+  shortcuts.checked = false;
+  shortcuts.dispatchEvent(new Event('change'));
+  await waitFor(() => app.calls.length === 3, 'command');
+  await sleep(10);
+  assert.equal(shortcuts.checked, true, 'shortcuts');
 });

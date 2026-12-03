@@ -461,3 +461,73 @@ func TestGUIOpenShortcut(t *testing.T) {
 		t.Fatalf("Run(): %v", err)
 	}
 }
+
+// "set shortcuts off" turns off the shortcuts at the command prompt, and
+// tells the page to turn off the ones of the tabs.
+func TestShortcutsSetting(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	changes := make(chan app.GUIState, 100)
+	a.SetChangeListener(func(s app.GUIState) {
+		select {
+		case changes <- s:
+		default:
+		}
+	})
+	defer a.SetChangeListener(nil)
+	// waitShortcuts waits for the listener to report the setting, which
+	// it reports even while the GUI is off.
+	waitShortcuts := func(want bool) {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case s := <-changes:
+				if s.Shortcuts == want {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("Shortcuts is not %v", want)
+			}
+		}
+	}
+	// ALT-H types "help shortcuts". The key must be sent in one piece.
+	pressAltH := func() { appConfig.Term.Call("input", "\x1bh", true) }
+
+	script(t, []line{{Expect: prompt}})
+	waitShortcuts(true)
+	pressAltH()
+	script(t, []line{{Expect: `(?s)Available shortcuts at the command prompt:.*ALT-H.*` +
+		`Available shortcuts in the tabs, also during SSH sessions:\r\n.*\(new tab\) +- ALT-\+ or ALT-=.*` + prompt}})
+
+	script(t, []line{{Type: "set shortcuts off\n", Expect: "Shortcuts are off\r\n.*" + prompt}})
+	waitShortcuts(false)
+	if a.State().Shortcuts {
+		t.Error("State().Shortcuts is true")
+	}
+	terminalIO.Reset()
+	pressAltH()
+	time.Sleep(500 * time.Millisecond)
+	if out := terminalIO.String(); strings.Contains(out, "Available shortcuts") {
+		t.Errorf("ALT-H works while the shortcuts are off: %q", out)
+	}
+	script(t, []line{{Type: "help shortcuts\n", Expect: `The shortcuts are off. Turn them on with "set shortcuts on".`}})
+
+	script(t, []line{
+		{Type: "set shortcuts toggle\n", Expect: "Shortcuts are on\r\n.*" + prompt},
+		{Type: "set shortcuts\n", Expect: "Shortcuts are on\r\n.*" + prompt},
+	})
+	waitShortcuts(true)
+	script(t, []line{{Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}

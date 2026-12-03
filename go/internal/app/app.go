@@ -446,7 +446,7 @@ func (a *App) Run() error {
 		"\x1bc":    {cmd: "(open the command panel)", desc: "ALT-C", run: a.openGUI},
 	}
 	done := t.OnData(func(k string) any {
-		if a.inShell.Load() || !a.atPrompt.Load() {
+		if a.inShell.Load() || !a.atPrompt.Load() || !a.shortcutsEnabled() {
 			return nil
 		}
 		if k == "\x12" {
@@ -505,6 +505,14 @@ func (a *App) Run() error {
 
 var errExit = errors.New("exit")
 
+// tabShortcuts are the shortcuts of the tabs. The page handles them, see
+// TabManager in docroot/ssh.mjs. They are only listed here.
+var tabShortcuts = []shortcut{
+	{cmd: "(new tab)", desc: "ALT-+ or ALT-="},
+	{cmd: "(next tab)", desc: "ALT-SHIFT-RIGHT"},
+	{cmd: "(previous tab)", desc: "ALT-SHIFT-LEFT"},
+}
+
 type shortcut struct {
 	cmd, desc string
 	// run, if set, is called instead of typing cmd. cmd then describes
@@ -525,7 +533,10 @@ func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]sho
 	switch name := args[0]; name {
 	case "help", "?":
 		if len(args) == 2 && args[1] == "shortcuts" {
-			t.Printf("Available shortcuts:\n")
+			if !a.shortcutsEnabled() {
+				t.Printf("The shortcuts are off. Turn them on with \"set shortcuts on\".\n")
+			}
+			t.Printf("Available shortcuts at the command prompt:\n")
 			type pair struct {
 				a, b string
 			}
@@ -536,11 +547,21 @@ func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]sho
 				maxLen = max(maxLen, len(cmd))
 				h = append(h, pair{cmd, v.desc})
 			}
+			for _, v := range tabShortcuts {
+				maxLen = max(maxLen, len(v.cmd))
+			}
 			sort.Slice(h, func(i, j int) bool {
 				return h[i].a < h[j].a
 			})
 			for _, c := range h {
 				t.Printf("  %*s - %s\n", -maxLen, c.a, c.b)
+			}
+			t.Printf("Available shortcuts in the tabs, also during SSH sessions:\n")
+			for _, v := range tabShortcuts {
+				t.Printf("  %*s - %s\n", -maxLen, v.cmd, v.desc)
+			}
+			if a.shortcutsEnabled() {
+				t.Printf("Turn them off with \"set shortcuts off\" if they interfere with an application.\n")
 			}
 			return nil
 		}
@@ -864,7 +885,7 @@ func (a *App) autoCompleteWords(args []string) []string {
 	}
 	if args[0] == "set" && len(args) == 3 {
 		switch args[1] {
-		case "gui":
+		case "gui", "shortcuts":
 			var words []string
 			for _, v := range []string{"off", "on", "toggle"} {
 				if strings.HasPrefix(v, last) {

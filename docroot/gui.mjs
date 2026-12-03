@@ -599,9 +599,17 @@ export class GuiPanel {
       class: 'cmd',
       onchange: () => this.run(['set', 'theme', this.themeSelect.value]).then(() => this.refresh()),
     }, ['dark', 'light', 'green'].map(t => h('option', { value: t }, t)));
+    this.shortcuts = h('input', {
+      type: 'checkbox',
+      id: newId('shortcuts'),
+      class: 'cmd',
+      // refresh() shows the actual setting, e.g. if the command failed.
+      onchange: () => this.run(['set', 'shortcuts', this.shortcuts.checked ? 'on' : 'off']).then(() => this.refresh()),
+    });
     this.jumpHostsInput = h('input', { type: 'text', id: newId('jumphosts'), placeholder: 'none', autocomplete: 'off', spellcheck: false, list: this.jumpDatalist.id });
     const body = h('div', { class: 'section-body' },
       h('div', { class: 'row' }, h('label', { htmlFor: this.themeSelect.id }, 'Theme'), this.themeSelect),
+      h('div', { class: 'row checkbox' }, this.shortcuts, h('label', { htmlFor: this.shortcuts.id }, 'Keyboard shortcuts')),
       h('div', { class: 'row' },
         h('label', { htmlFor: this.jumpHostsInput.id }, 'Default jump hosts'),
         h('div', { class: 'inline' },
@@ -657,6 +665,7 @@ export class GuiPanel {
     this.persist.checked = state.persist;
     this.persist.disabled = !state.ready || state.persistLocked;
     this.themeSelect.value = state.theme || 'dark';
+    this.shortcuts.checked = state.shortcuts;
     // Keep what the user is typing, unless the saved value changed.
     if (state.jumpHosts !== this.shownJumpHosts) {
       this.shownJumpHosts = state.jumpHosts;

@@ -258,6 +258,13 @@ func (t *termIO) Reset() {
 	t.buf.Reset()
 }
 
+// String returns what the app wrote since the last Reset or Type.
+func (t *termIO) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.buf.String()
+}
+
 func (t *termIO) Type(input string) {
 	t.buf.Reset()
 	for _, c := range input {
