@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"syscall/js"
@@ -336,17 +337,11 @@ func (a *App) changeNotifier(ctx context.Context) {
 		if f == nil {
 			continue
 		}
+		state := a.State()
 		// While the GUI is off, the page only needs to know that, and
-		// whether the shortcuts are on. The params, which have these
-		// settings, may have been changed by another tab.
-		a.tryRefreshDB()
-		// Another tab may have changed the theme.
-		if theme := a.savedTheme(); theme != "" && theme != a.theme {
-			a.setTheme(theme)
-		}
-		state := GUIState{Shortcuts: a.shortcutsEnabled()}
-		if a.guiEnabled() {
-			state = a.State()
+		// whether the shortcuts are on.
+		if !state.GUI {
+			state = GUIState{Shortcuts: state.Shortcuts}
 		}
 		// The listener may call javascript, which may throw.
 		jsutil.TryCatch(
@@ -356,35 +351,14 @@ func (a *App) changeNotifier(ctx context.Context) {
 	}
 }
 
-// tryRefreshDB reloads the data that other tabs may have changed, but not
-// while a command is using it.
-func (a *App) tryRefreshDB() {
-	if a.cmdMu.TryLock() {
-		a.refreshDB()
-		a.cmdMu.Unlock()
-	}
-}
-
-// State returns a snapshot of the app's state.
+// State returns a snapshot of the app's state. While a command runs, the
+// data in it is what it was before the command, see dataState.
 func (a *App) State() GUIState {
-	a.tryRefreshDB()
-
-	state := GUIState{
-		GUI:           a.guiEnabled(),
-		Shortcuts:     a.shortcutsEnabled(),
-		Ready:         a.atPrompt.Load() && !a.inShell.Load() && a.cfg.AutoConnect == nil,
-		Version:       a.cfg.Version,
-		Persist:       a.data.Persist,
-		PersistLocked: a.cfg.Persist != nil,
-		Theme:         a.savedTheme(),
-		JumpHosts:     a.defaultJumpHosts(),
-		IDP:           a.defaultIDP(),
-		Keys:          []GUIKey{},
-		Endpoints:     []GUIEndpoint{},
-		Hosts:         []GUIHost{},
-		Authorities:   []GUIAuthority{},
-		Agent:         GUIAgent{Keys: []GUIAgentKey{}},
-	}
+	state := a.dataState()
+	state.Ready = a.atPrompt.Load() && !a.inShell.Load() && a.cfg.AutoConnect == nil
+	state.Version = a.cfg.Version
+	state.PersistLocked = a.cfg.Persist != nil
+	state.Agent = GUIAgent{Keys: []GUIAgentKey{}}
 
 	inAgent := make(map[string]bool)
 	if kr, ok := globalAgent.(*keyRing); ok {
@@ -406,7 +380,45 @@ func (a *App) State() GUIState {
 		}
 		kr.mu.Unlock()
 	}
+	// The keys are shared with the cached state of dataState.
+	state.Keys = slices.Clone(state.Keys)
+	for i := range state.Keys {
+		state.Keys[i].InAgent = inAgent[state.Keys[i].Fingerprint]
+	}
+	return state
+}
 
+// dataState returns the part of the state that comes from a.data, after it
+// reloads the data that other tabs may have changed. A command changes the
+// data, and it may yield while it does, e.g. to save it or to prompt the
+// user, so the data is only read while no command runs. While one does,
+// dataState returns the state that it last read.
+func (a *App) dataState() GUIState {
+	a.dataStateMu.Lock()
+	defer a.dataStateMu.Unlock()
+	if !a.cmdMu.TryLock() {
+		return a.dataStateCache
+	}
+	defer a.cmdMu.Unlock()
+
+	a.refreshDB()
+	// Another tab may have changed the theme.
+	if theme := a.savedTheme(); theme != "" && theme != a.theme {
+		a.setTheme(theme)
+	}
+
+	state := GUIState{
+		GUI:         a.guiEnabled(),
+		Shortcuts:   a.shortcutsEnabled(),
+		Persist:     a.data.Persist,
+		Theme:       a.savedTheme(),
+		JumpHosts:   a.defaultJumpHosts(),
+		IDP:         a.defaultIDP(),
+		Keys:        []GUIKey{},
+		Endpoints:   []GUIEndpoint{},
+		Hosts:       []GUIHost{},
+		Authorities: []GUIAuthority{},
+	}
 	for _, k := range a.data.Keys {
 		gk := GUIKey{
 			Name:        k.Name,
@@ -417,7 +429,6 @@ func (a *App) State() GUIState {
 		if pub, err := k.sshPublicKey(); err == nil {
 			gk.Type = pub.Type()
 			gk.Fingerprint = ssh.FingerprintSHA256(pub)
-			gk.InAgent = inAgent[gk.Fingerprint]
 			gk.PublicKey = authorizedKey(pub, k.Name)
 		}
 		if cert := k.parseCert(); cert != nil {
@@ -458,6 +469,7 @@ func (a *App) State() GUIState {
 	sort.Slice(state.Endpoints, func(i, j int) bool { return state.Endpoints[i].Name < state.Endpoints[j].Name })
 	sort.Slice(state.Hosts, func(i, j int) bool { return state.Hosts[i].Name < state.Hosts[j].Name })
 	sort.Slice(state.Authorities, func(i, j int) bool { return state.Authorities[i].Name < state.Authorities[j].Name })
+	a.dataStateCache = state
 	return state
 }
 

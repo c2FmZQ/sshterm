@@ -168,8 +168,13 @@ type App struct {
 	atPrompt   *atomic.Bool
 	presetDone bool
 
-	// cmdMu is held while a command runs.
+	// cmdMu is held while a command runs, and while dataState reads the
+	// data.
 	cmdMu sync.Mutex
+	// dataStateMu protects dataStateCache, the state that dataState last
+	// read.
+	dataStateMu    sync.Mutex
+	dataStateCache GUIState
 	// guiMu protects execReq, the command that Exec is waiting for,
 	// guiPrompt, which answers the prompts of the commands that Exec runs,
 	// onChange, which is notified when the state changes, and onOpenGUI,
@@ -408,6 +413,9 @@ func (a *App) Run() error {
 			a.db.Close()
 		}
 	}()
+	// State has the data even if a command is running when it is first
+	// called.
+	a.dataState()
 	go a.changeNotifier(ctx)
 	defer a.register()()
 

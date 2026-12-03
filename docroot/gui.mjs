@@ -816,7 +816,7 @@ export class GuiPanel {
   idpFlag(idp) {
     idp = (idp || '').trim();
     if (idp) return ['--idp=' + idp];
-    return this.state.idp ? ['--idp=none'] : [];
+    return this.state?.idp ? ['--idp=none'] : [];
   }
 
   async importKey() {
