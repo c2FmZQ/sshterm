@@ -554,8 +554,8 @@ export class GuiPanel {
       type: 'checkbox',
       id: newId('persist'),
       class: 'cmd',
-      // update() shows the actual setting, e.g. if the command failed.
-      onchange: () => this.run(['db', 'persist', this.persist.checked ? 'on' : 'off']).then(() => this.update()),
+      // refresh() shows the actual setting, e.g. if the command failed.
+      onchange: () => this.run(['db', 'persist', this.persist.checked ? 'on' : 'off']).then(() => this.refresh()),
     });
     const body = h('div', { class: 'section-body' },
       h('div', { class: 'row checkbox' }, this.persist, h('label', { htmlFor: this.persist.id }, 'Save data in this browser')),
@@ -572,7 +572,7 @@ export class GuiPanel {
     this.themeSelect = h('select', {
       id: newId('theme'),
       class: 'cmd',
-      onchange: () => this.run(['set', 'theme', this.themeSelect.value]).then(() => this.update()),
+      onchange: () => this.run(['set', 'theme', this.themeSelect.value]).then(() => this.refresh()),
     }, ['dark', 'light', 'green'].map(t => h('option', { value: t }, t)));
     this.jumpHostsInput = h('input', { type: 'text', id: newId('jumphosts'), placeholder: 'none', autocomplete: 'off', spellcheck: false, list: this.jumpDatalist.id });
     const body = h('div', { class: 'section-body' },
@@ -593,6 +593,13 @@ export class GuiPanel {
       ),
     );
     this.content.appendChild(h('details', {}, h('summary', {}, 'Settings'), body));
+  }
+
+  // refresh shows the current state, even if it didn't change, e.g. to undo
+  // what the user changed in a setting when its command failed.
+  refresh() {
+    this.shownState = undefined;
+    this.update();
   }
 
   // update shows the current state.

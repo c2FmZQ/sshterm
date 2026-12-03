@@ -15,7 +15,7 @@ cp -f $(go env GOROOT)/lib/wasm/wasm_exec.js ../docroot/
 rm -rf sshterm-server/internal/docroot
 mkdir -p sshterm-server/internal/docroot
 cp -r ../docroot/* sshterm-server/internal/docroot/
-rm -f sshterm-server/internal/docroot/tests.* sshterm-server/internal/docroot/config.json*
+rm -rf sshterm-server/internal/docroot/tests.* sshterm-server/internal/docroot/jstest* sshterm-server/internal/docroot/config.json*
 
 go build -trimpath -ldflags="-extldflags=-s -w -X main.Version=${VERSION:-dev}" -o ../sshterm-server ./sshterm-server
 
