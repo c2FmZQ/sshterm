@@ -34,7 +34,6 @@ import (
 	"io"
 	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -108,6 +107,9 @@ func (a *App) runSSH(ctx context.Context, target, keyName, command string, forwa
 	if err != nil {
 		return err
 	}
+	// Once connected, the terminal is used for the session. Prompts are no
+	// longer shown in dialogs.
+	t.SetPromptHandler(nil)
 	go sshKeepAlive(ctx, client, cancel)
 
 	t.Printf("\x1b]0;ssh %s\x07", target)
@@ -353,15 +355,22 @@ func (a *App) sshClientFromConn(ctx context.Context, c net.Conn, username, hostn
 			ssh.PublicKeys(signers...),
 			ssh.RetryableAuthMethod(ssh.KeyboardInteractive(
 				func(name, instruction string, questions []string, echos []bool) ([]string, error) {
+					// The name and the instruction are shown with
+					// the first question, if any.
+					var header string
 					if name != "" {
-						t.Printf("%s\n", termsafe.Text(name))
+						header += termsafe.Text(name) + "\n"
 					}
 					if instruction != "" {
-						t.Printf("%s\n", termsafe.Text(instruction))
+						header += termsafe.Text(instruction) + "\n"
+					}
+					if len(questions) == 0 {
+						t.Print(header)
 					}
 					ans := make([]string, len(questions))
 					for i, q := range questions {
-						q := fmt.Sprintf("%s[%s]%s %s", t.Escape.Green, hostname, t.Escape.Reset, termsafe.Text(q))
+						q := fmt.Sprintf("%s%s[%s]%s %s", header, t.Escape.Green, hostname, t.Escape.Reset, termsafe.Text(q))
+						header = ""
 						var err error
 						if echos[i] {
 							ans[i], err = t.Prompt(q)
@@ -447,20 +456,23 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 		return nil
 	}
 
-	a.term.Printf("Host certificate for %s:\n", displayName)
-	a.printCertificate(cert)
-	a.term.Print("\n")
+	t := a.term
+	var msg strings.Builder
+	fmt.Fprintf(&msg, "Host certificate for %s:\n", displayName)
+	printCertificate(&msg, cert)
+	msg.WriteString("\n")
+	fmt.Fprintf(&msg, "%sHost certificate for %s is NOT trusted:\n  %v\n%s\n", t.Escape.Red, displayName, strings.ReplaceAll(termsafe.Text(err.Error()), "\n", "\n  "), t.Escape.Reset)
 
-	a.term.Errorf("Host certificate for %s is NOT trusted:\n  %v\n", displayName, strings.ReplaceAll(termsafe.Text(err.Error()), "\n", "\n  "))
-
-	a.term.Printf("Options:\n")
-	a.term.Printf(" 1- Abort the connection (default)\n")
-	a.term.Printf(" 2- Continue, this time only.\n")
-
+	options := []string{
+		"Abort the connection",
+		"Continue, this time only.",
+	}
 	// Trusting the authority only helps if the certificate itself is valid.
 	canTrustCA := certErr == nil && principalErr == nil && !caIsTrusted
+	trustCAOption := -1
 	if canTrustCA {
-		a.term.Printf(" 3- Continue, and trust this authority in the future.\n")
+		trustCAOption = len(options)
+		options = append(options, "Continue, and trust this authority in the future.")
 	}
 	// If the only problem is that the certificate is for a different
 	// hostname, offer to use one of its principals as the endpoint's
@@ -476,15 +488,16 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 			}
 		}
 	}
-	for i, h := range hostnames {
-		a.term.Printf(" %d- Continue, and set the hostname of endpoint %s to %s.\n", i+3, ep.Name, h)
+	firstHostnameOption := len(options)
+	for _, h := range hostnames {
+		options = append(options, fmt.Sprintf("Continue, and set the hostname of endpoint %s to %s.", ep.Name, h))
 	}
 
-	ans, _ := a.term.Prompt("Choice> ")
-	if ans == "2" {
+	choice := t.Choose(msg.String(), options, 0)
+	if choice == 1 {
 		return nil
 	}
-	if ans == "3" && canTrustCA {
+	if choice == trustCAOption {
 		trustHost := stripPortAndBrackets(certHostname)
 		if caExists {
 			ca.Hostnames = append(ca.Hostnames, trustHost)
@@ -500,8 +513,8 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 		}
 		return a.saveAuthorities(true)
 	}
-	if n, e := strconv.Atoi(ans); e == nil && n >= 3 && n-3 < len(hostnames) {
-		ep.Hostname = hostnames[n-3]
+	if n := choice - firstHostnameOption; n >= 0 && n < len(hostnames) {
+		ep.Hostname = hostnames[n]
 		a.data.Endpoints[ep.Name] = ep
 		return a.saveEndpoints(true)
 	}
@@ -522,20 +535,21 @@ func (a *App) hostKeyCallback(hostname string, key ssh.PublicKey) error {
 		}
 		err = fmt.Errorf("host key for %s changed, was %s, now is %s", hostname, ssh.FingerprintSHA256(old), ssh.FingerprintSHA256(key))
 	}
-	a.term.Printf("Host key for %s is not trusted\n%s %s\n\n", hostname, key.Type(), ssh.FingerprintSHA256(key))
+	t := a.term
+	var msg strings.Builder
+	fmt.Fprintf(&msg, "Host key for %s is not trusted\n%s %s\n\n", hostname, key.Type(), ssh.FingerprintSHA256(key))
 	if err != nil {
-		a.term.Errorf("%v\n", err)
+		fmt.Fprintf(&msg, "%s%v\n%s\n", t.Escape.Red, err, t.Escape.Reset)
 	}
 
-	a.term.Printf("Options:\n")
-	a.term.Printf(" 1- Abort the connection (default)\n")
-	a.term.Printf(" 2- Continue, this time only.\n")
-	a.term.Printf(" 3- Continue, and trust this host key in the future.\n")
-
-	switch ans, _ := a.term.Prompt("Choice> "); ans {
-	case "2":
+	switch t.Choose(msg.String(), []string{
+		"Abort the connection",
+		"Continue, this time only.",
+		"Continue, and trust this host key in the future.",
+	}, 0) {
+	case 1:
 		return nil
-	case "3":
+	case 2:
 		h, ok := a.data.Hosts[hostname]
 		if !ok {
 			h = &host{Name: hostname}

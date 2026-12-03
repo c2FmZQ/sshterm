@@ -156,7 +156,7 @@ func (a *App) keysCommand() *cli.App {
 					},
 					&cli.StringFlag{
 						Name:  "idp",
-						Usage: "The URL of the identity provider to use.",
+						Usage: "The URL of the identity provider to use, or none. The default is set with \"set idp\".",
 					},
 					&cli.BoolFlag{
 						Name:    "resident",
@@ -170,6 +170,15 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					if strings.TrimSpace(name) == "" {
+						return errors.New("empty key name")
+					}
+					idp := a.keyIDP(ctx.String("idp"))
+					if idp != "" {
+						if err := checkIDP(idp); err != nil {
+							return err
+						}
+					}
 					if _, exists := a.data.Keys[name]; exists {
 						if !a.term.Confirm(fmt.Sprintf("Key %q already exists. Overwrite?", name), false) {
 							return errors.New("aborted")
@@ -187,25 +196,28 @@ func (a *App) keysCommand() *cli.App {
 						return fmt.Errorf("passphrase doesn't match")
 					}
 
-					if _, err := a.generateKey(name, passphrase, ctx.String("idp"), ctx.String("type"), ctx.Int("bits"), ctx.Bool("resident")); err != nil {
+					if _, err := a.generateKey(name, passphrase, idp, ctx.String("type"), ctx.Int("bits"), ctx.Bool("resident")); err != nil {
 						return err
 					}
 					if err := a.saveKeys(true); err != nil {
 						return err
 					}
 					a.term.Printf("New key %q added\n", name)
+					if idp != "" {
+						a.term.Printf("Identity provider: %s\n", idp)
+					}
 					return nil
 				},
 			},
 			{
 				Name:        "discover",
 				Usage:       "Discover a resident key from a security key",
-				UsageText:   "keys discover [--idp <url>] [<name>]",
+				UsageText:   "keys discover [--idp <url>|none] [<name>]",
 				Description: "The discover command imports a resident (discoverable) credential from a\nsecurity key. The key is touched twice: once to select the credential, once\nto recover its public key.",
 				Flags: []cli.Flag{
 					&cli.StringFlag{
 						Name:  "idp",
-						Usage: "The URL of the identity provider to use.",
+						Usage: "The URL of the identity provider to use, or none. The default is set with \"set idp\".",
 					},
 				},
 				Action: func(ctx *cli.Context) error {
@@ -214,6 +226,16 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					// Checked before the security key is touched.
+					if ctx.Args().Len() == 1 && strings.TrimSpace(name) == "" {
+						return errors.New("empty key name")
+					}
+					idp := a.keyIDP(ctx.String("idp"))
+					if idp != "" {
+						if err := checkIDP(idp); err != nil {
+							return err
+						}
+					}
 
 					sk, discoveredName, err := webauthnsk.Discover(func(msg string) {
 						a.term.Print(msg)
@@ -225,7 +247,7 @@ func (a *App) keysCommand() *cli.App {
 					if name == "" {
 						// discoveredName comes from the authenticator, so it is
 						// offered as a default rather than used outright.
-						dflt := discoveredName
+						dflt := strings.TrimSpace(discoveredName)
 						if dflt == "" {
 							dflt = "default"
 						}
@@ -268,7 +290,7 @@ func (a *App) keysCommand() *cli.App {
 						Name:     name,
 						Public:   sshPub.Marshal(),
 						Private:  pem.EncodeToMemory(privPEM),
-						Provider: ctx.String("idp"),
+						Provider: idp,
 					}
 					globalAgent.(*keyRing).ForceRemoveByName(name)
 					a.data.Keys[name] = k
@@ -276,6 +298,9 @@ func (a *App) keysCommand() *cli.App {
 						return err
 					}
 					a.term.Printf("Discovered key %q added\n", name)
+					if idp != "" {
+						a.term.Printf("Identity provider: %s\n", idp)
+					}
 					pub, err := k.sshPublicKey()
 					if err == nil {
 						m := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
@@ -338,7 +363,7 @@ func (a *App) keysCommand() *cli.App {
 					if cert := key.parseCert(); cert != nil {
 						a.term.Printf("Certificate: %s\n", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))))
 						a.term.Printf("Details:\n")
-						a.printCertificate(cert)
+						printCertificate(a.term, cert)
 						if err := checkCertificate(cert, ssh.UserCert); err != nil {
 							a.term.Errorf("%v", err)
 						}
@@ -427,6 +452,9 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					if strings.TrimSpace(name) == "" {
+						return errors.New("empty key name")
+					}
 					if _, exists := a.data.Keys[name]; exists {
 						if !a.term.Confirm(fmt.Sprintf("Key %q already exists. Overwrite?", name), false) {
 							return errors.New("aborted")
@@ -569,7 +597,7 @@ func (a *App) keysCommand() *cli.App {
 						return err
 					}
 					a.term.Printf("New certificate for key %q imported from %q\n", name, f.Name)
-					a.printCertificate(cert)
+					printCertificate(a.term, cert)
 					return nil
 				},
 			},
@@ -619,12 +647,13 @@ func createKey(t string, b int) (crypto.PublicKey, crypto.PrivateKey, error) {
 	}
 }
 
-func (a *App) printCertificate(cert *ssh.Certificate) {
-	a.term.Printf("  Serial:.......... 0x%x (%d)\n", cert.Serial, cert.Serial)
-	a.term.Printf("  Public key:...... %s", ssh.MarshalAuthorizedKey(cert.Key))
-	a.term.Printf("  Public key fp:... %s\n", ssh.FingerprintSHA256(cert.Key))
-	a.term.Printf("  Type:............ %s\n", cert.Type())
-	a.term.Printf("  Key ID:.......... %s\n", termsafe.Name(cert.KeyId))
+// printCertificate writes the details of cert to w.
+func printCertificate(w io.Writer, cert *ssh.Certificate) {
+	fmt.Fprintf(w, "  Serial:.......... 0x%x (%d)\n", cert.Serial, cert.Serial)
+	fmt.Fprintf(w, "  Public key:...... %s", ssh.MarshalAuthorizedKey(cert.Key))
+	fmt.Fprintf(w, "  Public key fp:... %s\n", ssh.FingerprintSHA256(cert.Key))
+	fmt.Fprintf(w, "  Type:............ %s\n", cert.Type())
+	fmt.Fprintf(w, "  Key ID:.......... %s\n", termsafe.Name(cert.KeyId))
 	if cert.ValidAfter != 0 || cert.ValidBefore != ssh.CertTimeInfinity {
 		formatTime := func(t uint64) string {
 			if t == ssh.CertTimeInfinity {
@@ -635,16 +664,16 @@ func (a *App) printCertificate(cert *ssh.Certificate) {
 			}
 			return time.Unix(int64(t), 0).UTC().Format(time.DateTime)
 		}
-		a.term.Printf("  Validity:........ %s - %s (UTC)\n",
+		fmt.Fprintf(w, "  Validity:........ %s - %s (UTC)\n",
 			formatTime(cert.ValidAfter),
 			formatTime(cert.ValidBefore))
 	}
-	a.term.Printf("  Authority key:... %s", ssh.MarshalAuthorizedKey(cert.SignatureKey))
-	a.term.Printf("  Authority key fp: %s\n", ssh.FingerprintSHA256(cert.SignatureKey))
+	fmt.Fprintf(w, "  Authority key:... %s", ssh.MarshalAuthorizedKey(cert.SignatureKey))
+	fmt.Fprintf(w, "  Authority key fp: %s\n", ssh.FingerprintSHA256(cert.SignatureKey))
 	if len(cert.ValidPrincipals) > 0 {
-		a.term.Printf("  Principals:\n")
+		fmt.Fprintf(w, "  Principals:\n")
 		for _, p := range cert.ValidPrincipals {
-			a.term.Printf("    %s\n", termsafe.Name(p))
+			fmt.Fprintf(w, "    %s\n", termsafe.Name(p))
 		}
 	}
 	if len(cert.CriticalOptions) > 0 {
@@ -653,12 +682,12 @@ func (a *App) printCertificate(cert *ssh.Certificate) {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		a.term.Printf("  Critical options:\n")
+		fmt.Fprintf(w, "  Critical options:\n")
 		for _, k := range keys {
 			if v := cert.CriticalOptions[k]; v != "" {
-				a.term.Printf("    %s: %s\n", termsafe.Name(k), termsafe.Name(v))
+				fmt.Fprintf(w, "    %s: %s\n", termsafe.Name(k), termsafe.Name(v))
 			} else {
-				a.term.Printf("    %s\n", termsafe.Name(k))
+				fmt.Fprintf(w, "    %s\n", termsafe.Name(k))
 			}
 		}
 	}
@@ -668,12 +697,12 @@ func (a *App) printCertificate(cert *ssh.Certificate) {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		a.term.Printf("  Extensions:\n")
+		fmt.Fprintf(w, "  Extensions:\n")
 		for _, k := range keys {
 			if v := cert.Extensions[k]; v != "" {
-				a.term.Printf("    %s: %s\n", termsafe.Name(k), termsafe.Name(v))
+				fmt.Fprintf(w, "    %s: %s\n", termsafe.Name(k), termsafe.Name(v))
 			} else {
-				a.term.Printf("    %s\n", termsafe.Name(k))
+				fmt.Fprintf(w, "    %s\n", termsafe.Name(k))
 			}
 		}
 	}

@@ -92,6 +92,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	if err != nil {
 		return err
 	}
+	// Once connected, the terminal is used for the session. Prompts are no
+	// longer shown in dialogs.
+	a.term.SetPromptHandler(nil)
 	go sshKeepAlive(ctx, c, cancel)
 
 	client, err := sftp.NewClient(c)

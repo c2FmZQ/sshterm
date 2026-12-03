@@ -27,7 +27,10 @@ package app
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/urfave/cli/v2"
 
@@ -46,15 +49,78 @@ func (a *App) defaultJumpHosts() string {
 	return jh
 }
 
+// defaultIDP returns the URL of the default identity provider of the new
+// keys, or "" if there is none. The user's setting comes first, then the
+// config's.
+func (a *App) defaultIDP() string {
+	idp := a.cfg.IdentityProvider
+	if v, ok := a.data.Params["idp"].(string); ok {
+		idp = v
+	}
+	idp = strings.TrimSpace(idp)
+	if strings.EqualFold(idp, "none") {
+		return ""
+	}
+	return idp
+}
+
+// keyIDP returns the identity provider of a new key, from the value of an
+// --idp flag: the default when it is empty, and none with "none".
+func (a *App) keyIDP(idp string) string {
+	idp = strings.TrimSpace(idp)
+	if idp == "" {
+		return a.defaultIDP()
+	}
+	if strings.EqualFold(idp, "none") {
+		return ""
+	}
+	return idp
+}
+
+// checkIDP returns an error if idp isn't a valid URL.
+func checkIDP(idp string) error {
+	if strings.ContainsFunc(idp, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return errors.New("invalid identity provider: the URL has spaces or control characters")
+	}
+	if _, err := url.Parse(idp); err != nil {
+		return fmt.Errorf("invalid identity provider: %w", err)
+	}
+	return nil
+}
+
+// shortcutsEnabled returns whether the keyboard shortcuts are on: the ones
+// at the command prompt, and the ones of the tabs, see tabShortcuts. The
+// user's setting comes first, then the config's, and they are on by default.
+func (a *App) shortcutsEnabled() bool {
+	if v, ok := a.data.Params["shortcuts"].(bool); ok {
+		return v
+	}
+	if a.cfg.Shortcuts != nil {
+		return *a.cfg.Shortcuts
+	}
+	return true
+}
+
+// savedTheme returns the color theme: the user's setting, which another tab
+// may have changed, or the config's.
+func (a *App) savedTheme() string {
+	if theme, ok := a.data.Params["theme"].(string); ok {
+		return theme
+	}
+	return a.cfg.Theme
+}
+
 func (a *App) setTheme(t string) {
+	a.theme = t
 	var bg, fg string
 	switch t {
 	case "light":
 		bg, fg = "#e0e0e0", "black"
-	case "dark":
-		bg, fg = "black", "white"
 	case "green":
 		bg, fg = "#003000", "lightgreen"
+	default:
+		// "dark", and no theme: the panel shows dark then.
+		bg, fg = "black", "white"
 	}
 	a.cfg.Term.Get("options").Set("theme", jsutil.NewObject(map[string]any{
 		"background":          bg,
@@ -71,10 +137,82 @@ func (a *App) setCommand() *cli.App {
 	ret := &cli.App{
 		Name:            "set",
 		Usage:           "Set parameters",
-		UsageText:       "set <jump-hosts|theme>",
+		UsageText:       "set <gui|idp|jump-hosts|shortcuts|theme>",
 		Description:     "The set command is used to change app parameters.",
 		HideHelpCommand: true,
 		Commands: []*cli.Command{
+			{
+				Name:      "gui",
+				Usage:     "Show or hide the graphical command panel.",
+				UsageText: "set gui [on|off|toggle]",
+				Action: func(ctx *cli.Context) error {
+					if ctx.Args().Len() > 1 {
+						cli.ShowSubcommandHelp(ctx)
+						return nil
+					}
+					if ctx.Args().Len() == 1 {
+						var v bool
+						switch ctx.Args().Get(0) {
+						case "on":
+							v = true
+						case "off":
+							v = false
+						case "toggle":
+							v = !a.guiEnabled()
+						default:
+							cli.ShowSubcommandHelp(ctx)
+							return nil
+						}
+						if a.cfg.AutoConnect != nil {
+							return errors.New("the gui is not available with autoConnect")
+						}
+						a.data.Params["gui"] = v
+						if err := a.saveParams(true); err != nil {
+							return err
+						}
+					}
+					if a.guiEnabled() {
+						a.term.Printf("GUI is on\n")
+					} else {
+						a.term.Printf("GUI is off\n")
+					}
+					return nil
+				},
+			},
+			{
+				Name:      "idp",
+				Usage:     "Set or show the default identity provider.",
+				UsageText: "set idp [<url>|none]",
+				Description: "The default identity provider is used by \"keys generate\" and\n" +
+					"\"keys discover\" when --idp isn't set, and by the generateKeys of\n" +
+					"config.json without an identityProvider. Each key keeps the identity\n" +
+					"provider that it was created with: changing the default doesn't change\n" +
+					"the existing keys.",
+				Action: func(ctx *cli.Context) error {
+					if ctx.Args().Len() > 1 {
+						cli.ShowSubcommandHelp(ctx)
+						return nil
+					}
+					if ctx.Args().Len() == 1 {
+						v := strings.TrimSpace(ctx.Args().Get(0))
+						if strings.EqualFold(v, "none") {
+							v = ""
+						} else if err := checkIDP(v); err != nil {
+							return err
+						}
+						a.data.Params["idp"] = v
+						if err := a.saveParams(true); err != nil {
+							return err
+						}
+					}
+					if idp := a.defaultIDP(); idp != "" {
+						a.term.Printf("Default identity provider: %s\n", idp)
+					} else {
+						a.term.Printf("Default identity provider: <none>\n")
+					}
+					return nil
+				},
+			},
 			{
 				Name:      "jump-hosts",
 				Usage:     "Set or show the default jump hosts.",
@@ -108,6 +246,44 @@ func (a *App) setCommand() *cli.App {
 						a.term.Printf("Default jump hosts: %s\n", jh)
 					} else {
 						a.term.Printf("Default jump hosts: <none>\n")
+					}
+					return nil
+				},
+			},
+			{
+				Name:      "shortcuts",
+				Usage:     "Turn the keyboard shortcuts on or off.",
+				UsageText: "set shortcuts [on|off|toggle]",
+				Description: "The keyboard shortcuts are listed by \"help shortcuts\". The shortcuts\n" +
+					"of the tabs also work during SSH sessions. Turn them off if they\n" +
+					"interfere.",
+				Action: func(ctx *cli.Context) error {
+					if ctx.Args().Len() > 1 {
+						cli.ShowSubcommandHelp(ctx)
+						return nil
+					}
+					if ctx.Args().Len() == 1 {
+						var v bool
+						switch ctx.Args().Get(0) {
+						case "on":
+							v = true
+						case "off":
+							v = false
+						case "toggle":
+							v = !a.shortcutsEnabled()
+						default:
+							cli.ShowSubcommandHelp(ctx)
+							return nil
+						}
+						a.data.Params["shortcuts"] = v
+						if err := a.saveParams(true); err != nil {
+							return err
+						}
+					}
+					if a.shortcutsEnabled() {
+						a.term.Printf("Shortcuts are on\n")
+					} else {
+						a.term.Printf("Shortcuts are off\n")
 					}
 					return nil
 				},

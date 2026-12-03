@@ -114,6 +114,8 @@ func (a *App) dbCommand() *cli.App {
 					a.data.Hosts = make(map[string]*host)
 					a.data.Keys = make(map[string]*key)
 					a.data.Params = make(map[string]any)
+					// The saved theme is gone.
+					a.setTheme(a.savedTheme())
 					if err := a.saveAll(); err != nil {
 						return err
 					}
@@ -243,6 +245,8 @@ func (a *App) dbCommand() *cli.App {
 					}
 					globalAgent.(*keyRing).Reset()
 					a.data = newData
+					// The backup has its own theme, or none.
+					a.setTheme(a.savedTheme())
 					if !a.data.Persist {
 						if a.db != nil {
 							a.db.Close()

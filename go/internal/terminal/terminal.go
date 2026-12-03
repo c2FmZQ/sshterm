@@ -34,6 +34,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 
 	"golang.org/x/term"
@@ -49,6 +50,7 @@ func New(ctx context.Context, t js.Value) *Terminal {
 			ctx:      ctx,
 			xt:       t,
 			dataCh:   make(chan []byte, 100),
+			injectCh: make(chan []byte, 1),
 			closeCh:  make(chan struct{}),
 			resizeCh: make(chan resizeEvent, 10),
 			onData:   make(map[int]func(k string) any),
@@ -148,12 +150,19 @@ type termWrapper struct {
 	funcs    []js.Func
 	r        []byte
 
+	// injectCh holds a line queued by Inject. It is only read while
+	// acceptInject is set, i.e. by ReadCommandLine.
+	injectCh     chan []byte
+	acceptInject atomic.Bool
+
 	mu          sync.Mutex
 	onResizeCtx context.Context
 	onResize    func(h, w int) error
 	onData      map[int]func(k string) any
 	onDataKeys  []int
 	onDataCount int
+	// promptHandler is protected by mu. See SetPromptHandler.
+	promptHandler PromptHandler
 }
 
 func (t *termWrapper) isClosed() bool {
@@ -182,10 +191,26 @@ func (t *termWrapper) Close() error {
 }
 
 func (t *termWrapper) readChunk() error {
+	// The input that the user typed comes first. An injected line is only
+	// read when no typed input is waiting, so that it can't be inserted in
+	// the middle of what the user is typing.
+	select {
+	case b := <-t.dataCh:
+		t.r = append(t.r, b...)
+		return nil
+	default:
+	}
+	var injectCh chan []byte
+	if len(t.r) == 0 && t.acceptInject.Load() {
+		injectCh = t.injectCh
+	}
 	select {
 	case <-t.ctx.Done():
 		return t.ctx.Err()
 	case b := <-t.dataCh:
+		t.r = append(t.r, b...)
+		return nil
+	case b := <-injectCh:
 		t.r = append(t.r, b...)
 		return nil
 	case <-t.closeCh:
@@ -378,6 +403,9 @@ func (t *Terminal) SetPrompt(p string) {
 }
 
 func (t *Terminal) Prompt(prompt string) (line string, err error) {
+	if h := t.promptHandler(); h != nil {
+		return t.askHandler(h, PromptText, prompt)
+	}
 	t.Print(prompt)
 	t.SetPrompt("")
 	line, err = t.ReadLine()
@@ -386,12 +414,27 @@ func (t *Terminal) Prompt(prompt string) (line string, err error) {
 }
 
 func (t *Terminal) Confirm(prompt string, defaultYes bool) bool {
+	suffix := " [y/N] "
 	if defaultYes {
-		prompt += " [Y/n] "
-	} else {
-		prompt += " [y/N] "
+		suffix = " [Y/n] "
 	}
-	line, err := t.Prompt(prompt)
+	if h := t.promptHandler(); h != nil {
+		t.Print(prompt + suffix)
+		req := newRequest(PromptConfirm, prompt)
+		req.Default = "no"
+		if defaultYes {
+			req.Default = "yes"
+		}
+		answer, ok := h(req)
+		yes := ok && answer == "yes"
+		if yes {
+			t.Print("y\n")
+		} else {
+			t.Print("n\n")
+		}
+		return yes
+	}
+	line, err := t.Prompt(prompt + suffix)
 	if err != nil {
 		return false
 	}
@@ -411,7 +454,54 @@ func (t *Terminal) ReadLine() (line string, err error) {
 	return
 }
 
+// ReadCommandLine is like ReadLine, but a line queued with Inject while it
+// waits is processed as if it was typed by the user.
+func (t *Terminal) ReadCommandLine() (line string, err error) {
+	t.tw.acceptInject.Store(true)
+	defer t.tw.acceptInject.Store(false)
+	return t.ReadLine()
+}
+
+// MaxLineLength is the length, in runes, of the longest line that the
+// terminal reads. It is the limit of golang.org/x/term, which drops the
+// characters past it.
+const MaxLineLength = 4096
+
+// Inject queues line to be read by ReadCommandLine as if it was typed by the
+// user: it is echoed and added to the history. Any text that the user already
+// typed on the current line is replaced. The line must not contain control
+// characters, or more than MaxLineLength runes. Inject returns false if
+// another line is already queued.
+func (t *Terminal) Inject(line string) bool {
+	// The line starts with the End key, ESC [ F. If the user's last input
+	// was the start of an escape sequence, e.g. a lone ESC, golang.org/x/term
+	// is waiting for the rest of it, and the F ends it. Otherwise, End
+	// moves the cursor to the end of the line, like ^E.
+	select {
+	case t.tw.injectCh <- []byte("\x1b[F\x05\x15" + line + "\r"): // End ^E ^U line ENTER
+		return true
+	default:
+		return false
+	}
+}
+
+// DropInjected discards the line queued by Inject, if it was not read yet.
+func (t *Terminal) DropInjected() {
+	select {
+	case <-t.tw.injectCh:
+	default:
+	}
+}
+
 func (t *Terminal) ReadPassword(prompt string) (line string, err error) {
+	if h := t.promptHandler(); h != nil {
+		return t.askHandler(h, PromptPassword, prompt)
+	}
+	// The line editor only redraws the last line of the prompt.
+	if i := strings.LastIndex(prompt, "\n"); i >= 0 {
+		t.Print(prompt[:i+1])
+		prompt = prompt[i+1:]
+	}
 	line, err = t.vt.ReadPassword(prompt)
 	line = strings.TrimRight(line, "\r\n")
 	return

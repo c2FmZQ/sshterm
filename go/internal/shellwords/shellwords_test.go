@@ -158,3 +158,23 @@ func TestUnquoteWild(t *testing.T) {
 		}
 	}
 }
+
+func TestJoin(t *testing.T) {
+	for _, args := range [][]string{
+		{"keys", "generate", "--type=ed25519", "foo"},
+		{"ssh", "user@host.example.com", "ls -l"},
+		{""},
+		{"a b", "it's", `back\slash`, `"dq"`, "x'y'z", "'", "''", `\'`},
+		{"*", "?", "[a]", "$HOME", "a;b", "tab\there", "new\nline"},
+		{"éàü", "日本"},
+	} {
+		line := Join(args)
+		got, _ := Parse(line)
+		if !reflect.DeepEqual(got, args) {
+			t.Errorf("Parse(Join(%q)) = %q, line %q", args, got, line)
+		}
+	}
+	if got, want := Join([]string{"ep", "add", "my ep", "./websocket"}), `ep add 'my ep' ./websocket`; got != want {
+		t.Errorf("Join() = %q, want %q", got, want)
+	}
+}

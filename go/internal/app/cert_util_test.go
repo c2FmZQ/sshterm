@@ -178,3 +178,54 @@ func TestMatchHostnames(t *testing.T) {
 		}
 	}
 }
+
+func TestCertAuthorityLine(t *testing.T) {
+	for i, tc := range []struct {
+		principals []string
+		want       string
+	}{
+		{nil, "cert-authority KEY"},
+		{[]string{"alice"}, `cert-authority,principals="alice" KEY`},
+		{[]string{"alice", "bob"}, `cert-authority,principals="alice" KEY`},
+		{[]string{"Alice Smith"}, `cert-authority,principals="Alice Smith" KEY`},
+		{[]string{""}, "cert-authority KEY"},
+		{[]string{"alice,bob"}, "cert-authority KEY"},
+		{[]string{`alice"`}, "cert-authority KEY"},
+		{[]string{`alice\\`}, "cert-authority KEY"},
+		{[]string{"alice\nssh-ed25519 AAAA"}, "cert-authority KEY"},
+		{[]string{"\xff"}, "cert-authority KEY"},
+	} {
+		cert := &ssh.Certificate{ValidPrincipals: tc.principals}
+		if got := certAuthorityLine(cert, "KEY"); got != tc.want {
+			t.Errorf("[#%d] certAuthorityLine(%q) = %q, want %q", i, tc.principals, got, tc.want)
+		}
+	}
+}
+
+func TestAuthorizedKey(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("NewSignerFromKey: %v", err)
+	}
+	pub := signer.PublicKey()
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	for i, tc := range []struct {
+		comment, want string
+	}{
+		{"", line},
+		{"k1", line + " k1"},
+		{" my key ", line + " my key"},
+		{"https://idp.example.com/cert", line + " https://idp.example.com/cert"},
+		{"k1\nssh-ed25519 AAAA", line},
+		{"k1\x1b[31m", line},
+		{"\xff", line},
+	} {
+		if got := authorizedKey(pub, tc.comment); got != tc.want {
+			t.Errorf("[#%d] authorizedKey(%q) = %q, want %q", i, tc.comment, got, tc.want)
+		}
+	}
+}

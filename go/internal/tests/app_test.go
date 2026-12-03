@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"maps"
 	"net/http"
 	"syscall/js"
 	"testing"
@@ -224,6 +225,59 @@ func TestWebAuthnKeys(t *testing.T) {
 		{Type: "exit\n"},
 	})
 
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+// The default identity provider of the new keys.
+func TestDefaultIDP(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+		{Type: "set idp\n", Expect: "Default identity provider: <none>"},
+		{Type: "set idp ./cert\n", Expect: `Default identity provider: \./cert\r\n`},
+		{Type: "set idp 'https://a b'\n", Expect: "invalid identity provider"},
+		{Type: "set idp\n", Expect: `Default identity provider: \./cert\r\n`},
+		{Type: "keys generate k1\n", Expect: "Enter a passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+		{Type: "foobar\n", Expect: `New key "k1" added\r\nIdentity provider: \./cert\r\n`},
+		{Type: "keys generate --idp=none k2\n", Expect: "Enter a passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+		{Type: "foobar\n", Expect: `New key "k2" added`},
+		{Expect: prompt},
+		{Type: "keys generate --idp=https://idp.example.com/cert k3\n", Expect: "Enter a passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+		{Type: "foobar\n", Expect: `Identity provider: https://idp\.example\.com/cert\r\n`},
+		{Type: "keys generate --idp='https://a b' k4\n", Expect: "invalid identity provider"},
+		// "none" with tab completion.
+		{Type: "set idp no\t\n", Expect: "Default identity provider: <none>"},
+		{Type: "keys generate k5\n", Expect: "Enter a passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+		{Type: "foobar\n", Expect: `New key "k5" added`},
+		{Expect: prompt},
+	})
+	providers := map[string]string{}
+	for _, k := range a.State().Keys {
+		providers[k.Name] = k.Provider
+	}
+	want := map[string]string{"k1": "./cert", "k2": "", "k3": "https://idp.example.com/cert", "k5": ""}
+	if !maps.Equal(providers, want) {
+		t.Errorf("providers = %v, want %v", providers, want)
+	}
+
+	script(t, []line{{Type: "exit\n"}})
 	if err := <-result; err != nil {
 		t.Fatalf("Run(): %v", err)
 	}

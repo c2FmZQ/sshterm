@@ -18,6 +18,7 @@ The core client is written in Go and compiled to WebAssembly (WASM), allowing it
 *   Backup and restore configuration and keys.
 *   Keyboard-interactive authentication.
 *   Persistence of data to browser local storage.
+*   Graphical command panel with menus and dialogs for most commands. It can be turned off with `set gui off`.
 
 ## Getting Started
 
@@ -182,6 +183,9 @@ Here is an example with explanations of the fields:
 {
 	"persist": false,
 	"theme": "dark",
+	"gui": true,
+	"shortcuts": true,
+	"identityProvider": "./cert",
 	"certificateAuthorities": [{
 		"name": "my_ca_example_com",
 		"publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOO4jC9AcVsCOfapTGboTKOuMbil0Z8jKnt3pb3M8eqi",
@@ -215,7 +219,10 @@ Here is an example with explanations of the fields:
 *   `dbName`: The name of the IndexedDB database to use (defaults to `"sshterm"`).
 *   `persist`: Controls whether settings are saved to the browser's local storage. When `false`, all data is cleared on reload.
 *   `theme`: Sets the visual theme (e.g., "dark", "light", "green").
+*   `gui`: Whether the graphical command panel is on by default (defaults to `true`). Users can still change it with `set gui`.
+*   `shortcuts`: Whether the keyboard shortcuts are on by default (defaults to `true`). Users can still change it with `set shortcuts`.
 *   `jumpHosts`: Default comma-separated jump host(s) used when connecting to a target that does not match any configured endpoint.
+*   `identityProvider`: The URL of the default identity provider of the new keys, used by `keys generate` and `keys discover` without `--idp`, and by `generateKeys` without `identityProvider`. Users can still change it with `set idp`. Each key keeps the identity provider that it was created with.
 *   `certificateAuthorities`: Specifies trusted Certificate Authorities for verifying host certificates.
     *   `name`: A unique name for the CA.
     *   `publicKey`: The public key of the CA in `authorized_keys` format.
@@ -231,7 +238,7 @@ Here is an example with explanations of the fields:
     *   `name`: The name to give the new key.
     *   `type`: The key type (e.g., `ecdsa`, `ecdsa-sk`, `ed25519`, `rsa`).
     *   `bits`: Optional key size in bits.
-    *   `identityProvider`: If specified, the application will send a request to this URL to get the newly generated public key signed, creating a certificate.
+    *   `identityProvider`: If specified, the application will send a request to this URL to get the newly generated public key signed, creating a certificate. If unset, the default identity provider is used, see `identityProvider` above. Use `"none"` for a key without an identity provider.
     *   `addToAgent`: If `true`, the new key will be automatically added to the in-memory agent.
     *   `resident`: If `true`, request a discoverable (resident) credential on the security key. Only valid with type `ecdsa-sk`.
 *   `autoConnect`: Automatically connect to a specified host on startup.
@@ -312,6 +319,42 @@ For this to work, you only need a configured endpoint for the *first* jump host.
 
     > **Note:** Because each hop establishes an independent SSH session with its own session ID, authenticating with a WebAuthn (`ecdsa-sk`) key requires a separate security key touch or passkey verification for each hop that uses the key (e.g., once for the jump host and once for the destination host).
 
+### Graphical Command Panel
+
+The command panel, which is on unless it is turned off with `set gui off` (or `"gui": false` in `config.json`), shows the keys, agent, endpoints, known hosts, and certificate authorities, with menus and dialogs to manage them, and a form to start `ssh` and `sftp` connections. Open it with the ☰ button next to the tab buttons, or with `ALT-C` at the `sshterm>` prompt, which also puts the cursor in the connect form. It appears over the terminal, and closes when you click ×, press Escape, or run a command.
+
+The menus of the keys, known hosts, and certificate authorities can also copy their public keys to the clipboard. For a key with a certificate, they can copy the public key of the authority that signed it, e.g. the identity provider's, or a `cert-authority` line to add to `~/.ssh/authorized_keys` on a server, so that it accepts the certificates of that authority for the certificate's first principal, e.g. `cert-authority,principals="alice" ssh-ed25519 AAAA… https://idp.example.com/cert`.
+
+![command panel](https://github.com/c2FmZQ/sshterm/blob/main/images/sshterm-gui.png "SSH Term with the command panel")
+
+The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. When a command that the panel started needs more input, e.g. a passphrase, a confirmation, or whether to trust a host key, it asks in a dialog. The questions and answers are also shown in the terminal, except secrets. Commands that you type always ask in the terminal. The panel is disabled while a command or a session is running in the current tab.
+
+### Keyboard Shortcuts
+
+At the `sshterm>` prompt:
+
+| Keys | Action |
+| --- | --- |
+| `CTRL-L` | `clear` |
+| `CTRL-R` | `reload` |
+| `ALT-H` | `help shortcuts` |
+| `ALT-G` | `set gui toggle` |
+| `ALT-C` | Open the command panel, in the connect form |
+| `ALT-P` | `db persist toggle` |
+| `ALT-B` | `db restore` |
+| `CTRL-ALT-B` | `db backup` |
+| `CTRL-ALT-W` | `db wipe` |
+
+In the tabs, also during SSH sessions:
+
+| Keys | Action |
+| --- | --- |
+| `CTRL-SHIFT-ENTER` | Open a new tab |
+| `CTRL-SHIFT-]` | Select the next tab |
+| `CTRL-SHIFT-[` | Select the previous tab |
+
+The terminal doesn't send these keys to the applications that run in the SSH sessions (`CTRL-SHIFT-ENTER` is sent as `ENTER`), so the tab shortcuts don't take any key away from them. The brackets are the keys to the right of `P`, wherever the keyboard layout puts `[` and `]`. If the shortcuts interfere with something else, turn them all off with `set shortcuts off`. To turn them off by default, set `"shortcuts": false` in `config.json`.
+
 ### Command Reference
 
 Here is a list of all available commands. Most commands follow a `command <sub-command> [arguments]` pattern.
@@ -333,10 +376,10 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 *   `keys generate [options] <name>` - Generates a new key.
     *   `-t, --type <type>`: The type of key to generate (`ecdsa`, `ecdsa-sk`, `ed25519`, `rsa`).
     *   `-b, --bits <bits>`: The key size in bits.
-    *   `--idp <url>`: The URL of the identity provider to use.
+    *   `--idp <url>|none`: The URL of the identity provider to use, or `none`. The default is set with `set idp`.
     *   `-r, --resident`: Request a discoverable (resident) key on the security key. Only valid with `--type ecdsa-sk`.
 *   `keys discover [options] [<name>]` - Imports a discoverable (resident) key from a security key. The key is touched twice: once to select the credential, once to recover its public key. If `<name>` is omitted, the name stored on the security key is offered as the default.
-    *   `--idp <url>`: The URL of the identity provider to use.
+    *   `--idp <url>|none`: The URL of the identity provider to use, or `none`. The default is set with `set idp`.
 *   `keys delete <name>` - Deletes a key.
 *   `keys show <name>` - Shows a key's public part and certificate details.
 *   `keys change-pass <name>` - Changes a key's passphrase.
@@ -397,7 +440,10 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 
 #### Terminal and Application
 
+*   `set gui [on|off|toggle]` - Shows or hides the graphical command panel (also `ALT-G`).
+*   `set idp [<url>|none]` - Sets or shows the default identity provider of the new keys. Changing it doesn't change the existing keys.
 *   `set jump-hosts [<jump-hosts>|none]` - Sets or shows the default jump hosts.
+*   `set shortcuts [on|off|toggle]` - Turns the keyboard shortcuts on or off.
 *   `set theme <light|dark|green>` - Sets the color theme.
 *   `clear` - Clears the terminal screen.
 *   `reload` - Reloads the application page.
@@ -456,6 +502,12 @@ The codebase is organized into the following main directories:
         Then, open `http://<hostname>:8443/tests.html` in your browser.
 
     [Watch the video](https://www.youtube.com/watch?v=wwoTMb_pqw8)
+
+3.  **Update the screenshots:**
+    The screenshots in this README, in `images/`, are taken in a headless browser with the current code. Docker is required.
+    ```console
+    ./scripts/update-screenshots.sh
+    ```
 
 ### Submitting Changes
 

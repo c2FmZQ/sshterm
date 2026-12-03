@@ -95,8 +95,13 @@ func NewPromise(f func() (any, error)) js.Value {
 	return Promise.New(cb)
 }
 
+// Await waits for the Promise p, and returns its value. If p is not a Promise,
+// e.g. undefined, it returns p.
 func Await(p js.Value) (js.Value, error) {
-	if then := p.Get("then"); then.IsUndefined() || then.Type() != js.TypeFunction {
+	if t := p.Type(); t != js.TypeObject && t != js.TypeFunction {
+		return p, nil
+	}
+	if then := p.Get("then"); then.Type() != js.TypeFunction {
 		return p, nil
 	}
 	v := make(chan js.Value, 1)

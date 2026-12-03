@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -246,6 +247,65 @@ func TestPresetKeys(t *testing.T) {
 	}
 	if fingerprints[0] != fingerprints[1] {
 		t.Errorf("key changed after restart: %v", fingerprints)
+	}
+}
+
+// The generateKeys of the config use the default identity provider like
+// "keys generate" does: unset is the default, and "none" is none.
+func TestPresetDefaultIDP(t *testing.T) {
+	cfg := *appConfig
+	cfg.Term.Call("writeln", t.Name())
+	if err := json.Unmarshal(
+		[]byte(`{
+			"identityProvider": "./cert",
+			"generateKeys": [
+				{"name": "a"},
+				{"name": "b", "identityProvider": "none"},
+				{"name": "c", "identityProvider": "https://idp.example.com/cert"}
+			]
+		}`),
+		&cfg,
+	); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	// Use a new database to start without keys.
+	cfg.DBName = fmt.Sprintf("test-preset-idp-%d", time.Now().UnixNano())
+
+	a, err := app.New(&cfg)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	script(t, []line{
+		{Type: "set idp\n", Expect: `Default identity provider: \./cert\r\n`},
+		{Expect: prompt},
+	})
+	providers := map[string]string{}
+	for _, k := range a.State().Keys {
+		providers[k.Name] = k.Provider
+	}
+	want := map[string]string{"a": "./cert", "b": "", "c": "https://idp.example.com/cert"}
+	if !maps.Equal(providers, want) {
+		t.Errorf("providers = %v, want %v", providers, want)
+	}
+	if got := a.State().IDP; got != "./cert" {
+		t.Errorf("State().IDP = %q, want ./cert", got)
+	}
+
+	// The user's setting comes first.
+	script(t, []line{
+		{Type: "set idp none\n", Expect: "Default identity provider: <none>"},
+		{Type: "set idp\n", Expect: "Default identity provider: <none>"},
+		{Expect: prompt},
+		{Type: "exit\n"},
+	})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
 	}
 }
 

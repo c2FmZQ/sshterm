@@ -34,6 +34,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall/js"
 	"time"
@@ -80,6 +81,7 @@ func New(cfg *Config) (*App, error) {
 		},
 		inShell:  new(atomic.Bool),
 		atPrompt: new(atomic.Bool),
+		changeCh: make(chan struct{}, 1),
 	}
 	app.commands = []*cli.App{
 		{
@@ -165,6 +167,27 @@ type App struct {
 	inShell    *atomic.Bool
 	atPrompt   *atomic.Bool
 	presetDone bool
+
+	// cmdMu is held while a command runs, and while dataState reads the
+	// data.
+	cmdMu sync.Mutex
+	// dataStateMu protects dataStateCache, the state that dataState last
+	// read.
+	dataStateMu    sync.Mutex
+	dataStateCache GUIState
+	// guiMu protects execReq, the command that Exec is waiting for,
+	// guiPrompt, which answers the prompts of the commands that Exec runs,
+	// onChange, which is notified when the state changes, and onOpenGUI,
+	// which opens the panel.
+	guiMu     sync.Mutex
+	execReq   *execRequest
+	guiPrompt GUIPromptHandler
+	onChange  func(GUIState)
+	onOpenGUI func()
+	changeCh  chan struct{}
+
+	// theme is the color theme of the terminal, see setTheme.
+	theme string
 }
 
 type appData struct {
@@ -246,7 +269,8 @@ func (a *App) initPresetConfig() error {
 		key, exists := a.data.Keys[k.Name]
 		if !exists {
 			var err error
-			if key, err = a.generateKey(k.Name, "", k.IdentityProvider, k.Type, k.Bits, k.Resident); err != nil {
+			// Like --idp: unset is the default, and "none" is none.
+			if key, err = a.generateKey(k.Name, "", a.keyIDP(k.IdentityProvider), k.Type, k.Bits, k.Resident); err != nil {
 				return fmt.Errorf("generateKeys[%d]: %w", i, err)
 			}
 		}
@@ -285,6 +309,25 @@ func (a *App) initDB() error {
 	return a.refreshDB()
 }
 
+// loadMap replaces *m with the map saved under key, so that the entries that
+// another tab deleted go away: json.Unmarshal into an existing map only adds
+// to it. *m is kept if nothing is saved under key, e.g. when the database was
+// just created by `db persist on`.
+func loadMap[V any](db *indexeddb.DB, key string, m *map[string]V) error {
+	var v map[string]V
+	if err := db.Get(key, &v); err != nil {
+		if err == indexeddb.ErrNotFound {
+			return nil
+		}
+		return err
+	}
+	if v == nil {
+		v = make(map[string]V)
+	}
+	*m = v
+	return nil
+}
+
 func (a *App) refreshDB() error {
 	if a.db == nil || !a.data.Persist {
 		return nil
@@ -294,13 +337,13 @@ func (a *App) refreshDB() error {
 	} else {
 		a.lastDBRefresh = ts
 	}
-	if err := a.db.Get("authorities", &a.data.Authorities); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "authorities", &a.data.Authorities); err != nil {
 		return fmt.Errorf("authorities load: %w", err)
 	}
-	if err := a.db.Get("endpoints", &a.data.Endpoints); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "endpoints", &a.data.Endpoints); err != nil {
 		return fmt.Errorf("endpoints load: %w", err)
 	}
-	if err := a.db.Get("hosts", &a.data.Hosts); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "hosts", &a.data.Hosts); err != nil {
 		return fmt.Errorf("hosts load: %w", err)
 	}
 	// The agent holds references to keys. Keep the existing key objects so
@@ -333,7 +376,7 @@ func (a *App) refreshDB() error {
 			}
 		}
 	}
-	if err := a.db.Get("params", &a.data.Params); err != nil && err != indexeddb.ErrNotFound {
+	if err := loadMap(a.db, "params", &a.data.Params); err != nil {
 		return fmt.Errorf("params load: %w", err)
 	}
 	for k, v := range a.data.Endpoints {
@@ -381,18 +424,39 @@ func (a *App) Run() error {
 	if err := a.initPresetConfig(); err != nil {
 		t.Errorf("%v", err)
 	}
-	if theme, ok := a.data.Params["theme"].(string); ok {
-		a.setTheme(theme)
-	} else if theme := a.cfg.Theme; theme != "" {
+	if theme := a.savedTheme(); theme != "" {
 		a.setTheme(theme)
 	}
 	defer func() {
+		// State may still be called, e.g. by the panel. It must not use
+		// the closed database, or close it while it reads it.
+		a.cmdMu.Lock()
+		defer a.cmdMu.Unlock()
 		if a.db != nil {
 			a.db.Close()
+			a.db = nil
 		}
 	}()
+	// State has the data even if a command is running when it is first
+	// called.
+	a.dataState()
+	notifierDone := make(chan struct{})
+	go func() {
+		defer close(notifierDone)
+		a.changeNotifier(ctx)
+	}()
+	// The notifier reads the database. It must be gone before the
+	// database is closed.
+	defer func() {
+		cancel()
+		<-notifierDone
+	}()
+	defer a.register()()
 
 	if a.cfg.AutoConnect != nil {
+		// Like a command, the connection changes the data, see dataState.
+		a.cmdMu.Lock()
+		defer a.cmdMu.Unlock()
 		jsutil.TryCatch(
 			func() { // try
 				ctx, cancel := context.WithCancel(ctx)
@@ -417,19 +481,19 @@ func (a *App) Run() error {
 		return nil
 	}
 
-	shortcuts := map[string]struct {
-		cmd, desc string
-	}{
-		"\x12":     {"reload\r", "CTRL-R"},
-		"\x0c":     {"clear\r", "CTRL-L"},
-		"\x1bh":    {"help shortcuts\r", "ALT-H"},
-		"\x1bp":    {"db persist toggle\r", "ALT-P"},
-		"\x1bb":    {"db restore\r", "ALT-B"},
-		"\x1b\x02": {"db backup\r", "CTRL-ALT-B"},
-		"\x1b\x17": {"db wipe\r", "CTRL-ALT-W"},
+	shortcuts := map[string]shortcut{
+		"\x12":     {cmd: "reload\r", desc: "CTRL-R"},
+		"\x0c":     {cmd: "clear\r", desc: "CTRL-L"},
+		"\x1bh":    {cmd: "help shortcuts\r", desc: "ALT-H"},
+		"\x1bp":    {cmd: "db persist toggle\r", desc: "ALT-P"},
+		"\x1bb":    {cmd: "db restore\r", desc: "ALT-B"},
+		"\x1b\x02": {cmd: "db backup\r", desc: "CTRL-ALT-B"},
+		"\x1b\x17": {cmd: "db wipe\r", desc: "CTRL-ALT-W"},
+		"\x1bg":    {cmd: "set gui toggle\r", desc: "ALT-G"},
+		"\x1bc":    {cmd: "(open the command panel)", desc: "ALT-C", run: a.openGUI},
 	}
 	done := t.OnData(func(k string) any {
-		if a.inShell.Load() || !a.atPrompt.Load() {
+		if a.inShell.Load() || !a.atPrompt.Load() || !a.shortcutsEnabled() {
 			return nil
 		}
 		if k == "\x12" {
@@ -437,6 +501,10 @@ func (a *App) Run() error {
 			return nil
 		}
 		if v, exists := shortcuts[k]; exists {
+			if v.run != nil {
+				v.run()
+				return ""
+			}
 			return v.cmd
 		}
 		return nil
@@ -455,79 +523,150 @@ func (a *App) Run() error {
 
 	for {
 		a.atPrompt.Store(true)
-		line, err := t.ReadLine()
+		a.notifyChange()
+		line, err := t.ReadCommandLine()
 		a.atPrompt.Store(false)
+		a.notifyChange()
+		req := a.takeExecRequest(line, err)
 		if err != nil {
 			return err
 		}
-		args, _ := shellwords.Parse(line)
-		if len(args) == 0 {
-			continue
+		a.cmdMu.Lock()
+		cmdErr := a.runCommandLine(line, req != nil, shortcuts, commandMap)
+		a.cmdMu.Unlock()
+		// The command may have changed state that the tabs share, e.g.
+		// the SSH agent.
+		a.notifyOtherApps()
+		exit := errors.Is(cmdErr, errExit)
+		if exit {
+			cmdErr = nil
 		}
-		a.refreshDB()
-		switch name := args[0]; name {
-		case "help", "?":
-			if len(args) == 2 && args[1] == "shortcuts" {
-				t.Printf("Available shortcuts:\n")
-				type pair struct {
-					a, b string
-				}
-				var h []pair
-				maxLen := 0
-				for _, v := range shortcuts {
-					cmd := strings.Trim(fmt.Sprintf("%q", v.cmd), `"`)
-					maxLen = max(maxLen, len(cmd))
-					h = append(h, pair{cmd, v.desc})
-				}
-				sort.Slice(h, func(i, j int) bool {
-					return h[i].a < h[j].a
-				})
-				for _, c := range h {
-					t.Printf("  %*s - %s\n", -maxLen, c.a, c.b)
-				}
-				continue
-			}
-			t.Printf("Available commands:\n")
-			maxLen := 0
-			for _, c := range a.commands {
-				maxLen = max(maxLen, len(c.Name))
-			}
-			for _, c := range a.commands {
-				t.Printf("  %*s - %s\n", -maxLen, c.Name, c.Usage)
-			}
-			t.Printf("Run any command with --help for more details.\n")
-
-		case "exit":
-			t.Greenf("Goodbye\n")
+		if req != nil {
+			req.done <- cmdErr
+		}
+		if exit {
 			return nil
-
-		default:
-			cmd, ok := commandMap[name]
-			if !ok {
-				t.Errorf("Unknown command %q. Try \"help\"", name)
-				continue
-			}
-			jsutil.TryCatch(
-				func() { // try
-					ctx, cancel := context.WithCancel(a.ctx)
-					defer a.ctrlC(cancel)()
-					a.ssoDeclined = false
-					if err := cmd.RunContext(ctx, args); err != nil {
-						if errors.Is(err, context.Canceled) {
-							t.Errorf("Aborted")
-						} else {
-							// Errors may contain text from the remote server.
-							t.Errorf("%s", termsafe.Text(err.Error()))
-						}
-					}
-				},
-				func(err any) { // catch
-					t.Errorf("%T %v", err, err)
-					t.Errorf("%s", debug.Stack())
-				},
-			)
 		}
 	}
+}
+
+var errExit = errors.New("exit")
+
+// tabShortcuts are the shortcuts of the tabs. The page handles them, see
+// TabManager in docroot/ssh.mjs. They are only listed here.
+var tabShortcuts = []shortcut{
+	{cmd: "(new tab)", desc: "CTRL-SHIFT-ENTER"},
+	{cmd: "(next tab)", desc: "CTRL-SHIFT-]"},
+	{cmd: "(previous tab)", desc: "CTRL-SHIFT-["},
+}
+
+type shortcut struct {
+	cmd, desc string
+	// run, if set, is called instead of typing cmd. cmd then describes
+	// what run does.
+	run func()
+}
+
+// runCommandLine runs one command line typed at the command prompt. The
+// command's error is shown in the terminal, and returned. fromGUI is true
+// when the command was started by the graphical panel with Exec.
+func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]shortcut, commandMap map[string]*cli.App) (cmdErr error) {
+	t := a.term
+	args, _ := shellwords.Parse(line)
+	if len(args) == 0 {
+		return nil
+	}
+	a.refreshDB()
+	switch name := args[0]; name {
+	case "help", "?":
+		if len(args) == 2 && args[1] == "shortcuts" {
+			if !a.shortcutsEnabled() {
+				t.Printf("The shortcuts are off. Turn them on with \"set shortcuts on\".\n")
+			}
+			t.Printf("Available shortcuts at the command prompt:\n")
+			type pair struct {
+				a, b string
+			}
+			var h []pair
+			maxLen := 0
+			for _, v := range shortcuts {
+				cmd := strings.Trim(fmt.Sprintf("%q", v.cmd), `"`)
+				maxLen = max(maxLen, len(cmd))
+				h = append(h, pair{cmd, v.desc})
+			}
+			for _, v := range tabShortcuts {
+				maxLen = max(maxLen, len(v.cmd))
+			}
+			sort.Slice(h, func(i, j int) bool {
+				return h[i].a < h[j].a
+			})
+			for _, c := range h {
+				t.Printf("  %*s - %s\n", -maxLen, c.a, c.b)
+			}
+			t.Printf("Available shortcuts in the tabs, also during SSH sessions:\n")
+			for _, v := range tabShortcuts {
+				t.Printf("  %*s - %s\n", -maxLen, v.cmd, v.desc)
+			}
+			if a.shortcutsEnabled() {
+				t.Printf("Turn them off with \"set shortcuts off\" if they interfere with an application.\n")
+			}
+			return nil
+		}
+		t.Printf("Available commands:\n")
+		maxLen := 0
+		for _, c := range a.commands {
+			maxLen = max(maxLen, len(c.Name))
+		}
+		for _, c := range a.commands {
+			t.Printf("  %*s - %s\n", -maxLen, c.Name, c.Usage)
+		}
+		t.Printf("Run any command with --help for more details.\n")
+
+	case "exit":
+		t.Greenf("Goodbye\n")
+		return errExit
+
+	default:
+		cmd, ok := commandMap[name]
+		if !ok {
+			t.Errorf("Unknown command %q. Try \"help\"", name)
+			return fmt.Errorf("unknown command %q", name)
+		}
+		jsutil.TryCatch(
+			func() { // try
+				ctx, cancel := context.WithCancel(a.ctx)
+				defer a.ctrlC(cancel)()
+				// The prompts of the commands that the GUI runs are
+				// shown in dialogs.
+				var h GUIPromptHandler
+				if fromGUI {
+					h = a.guiPromptHandler()
+				}
+				if h != nil {
+					t.SetPromptHandler(func(req terminal.PromptRequest) (string, bool) {
+						return h(ctx, req)
+					})
+					defer t.SetPromptHandler(nil)
+				}
+				a.ssoDeclined = false
+				if err := cmd.RunContext(ctx, args); err != nil {
+					cmdErr = err
+					if errors.Is(err, context.Canceled) {
+						t.Errorf("Aborted")
+					} else {
+						// Errors may contain text from the remote server.
+						t.Errorf("%s", termsafe.Text(err.Error()))
+					}
+				}
+			},
+			func(err any) { // catch
+				t.Errorf("%T %v", err, err)
+				t.Errorf("%s", debug.Stack())
+				cmdErr = fmt.Errorf("%v", err)
+			},
+		)
+	}
+	return cmdErr
 }
 
 // ssoLogin is called when a request to rawURL failed with cause. If the
@@ -590,6 +729,8 @@ func (a *App) onBroadcastDBChange(_ js.Value, args []js.Value) any {
 	if t.After(globalLastDBChange) {
 		globalLastDBChange = *t
 	}
+	// Another tab or window changed the data. State reloads it.
+	a.notifyChange()
 	return nil
 }
 
@@ -791,12 +932,29 @@ func (a *App) autoCompleteWords(args []string) []string {
 	}
 	if args[0] == "set" && len(args) == 3 {
 		switch args[1] {
+		case "gui", "shortcuts":
+			var words []string
+			for _, v := range []string{"off", "on", "toggle"} {
+				if strings.HasPrefix(v, last) {
+					words = append(words, v)
+				}
+			}
+			return words
 		case "theme":
 			var words []string
 			for _, v := range []string{"dark", "green", "light"} {
 				if strings.HasPrefix(v, last) {
 					words = append(words, v)
 				}
+			}
+			return words
+		case "idp":
+			var words []string
+			if strings.HasPrefix("none", last) {
+				words = append(words, "none")
+			}
+			if idp := a.defaultIDP(); idp != "" && strings.HasPrefix(idp, last) {
+				words = append(words, idp)
 			}
 			return words
 		case "jump-hosts":

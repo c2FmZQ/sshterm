@@ -34,6 +34,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"flag"
 	"fmt"
@@ -64,6 +65,7 @@ var (
 	addr         = flag.String("addr", ":8443", "The TCP address to listen to")
 	docRoot      = flag.String("document-root", "", "The document root directory")
 	withChromeDP = flag.String("with-chromedp", "", "The url of the remote debugging port")
+	screenshots  = flag.String("screenshots", "", "Take the screenshots of the README in this directory, instead of running the tests")
 )
 
 func TestMain(m *testing.M) {
@@ -307,6 +309,10 @@ func TestSSHTerm(t *testing.T) {
 		httpServer.Shutdown(ctx)
 		return
 	}
+	if *screenshots != "" {
+		takeScreenshots(t, *screenshots)
+		return
+	}
 
 	t.Run("WASM App Tests", func(t *testing.T) {
 		ctx, cancel = context.WithTimeout(t.Context(), 5*time.Minute)
@@ -400,6 +406,63 @@ func TestSSHTerm(t *testing.T) {
 		if res != "PASS" {
 			t.FailNow()
 		}
+	})
+
+	// The tests of the javascript code, in docroot/jstest.
+	t.Run("JS Tests", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		ctx, cancel = remote.NewAllocator(ctx, *withChromeDP)
+		defer cancel()
+
+		var eventWG sync.WaitGroup
+		defer eventWG.Wait()
+		ctx, cancel = chromedp.NewContext(ctx,
+			chromedp.WithErrorf(t.Logf),
+			chromedp.WithLogf(t.Logf),
+		)
+		defer cancel()
+
+		listenEvents(&eventWG, chromedp.Console(ctx), func(m chromedp.ConsoleMessage) {
+			if m.IsException() {
+				t.Logf("Exception: * %s", m.Text)
+			}
+		})
+
+		if err := chromedp.Do(ctx,
+			chromedp.Navigate("https://devtest.local:8443/jstest.html"),
+			chromedp.WaitVisible("#done"),
+		); err != nil {
+			t.Fatalf("chromedp.Do: %v", err)
+		}
+		res, err := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify(window.jsTest)`))
+		if err != nil {
+			t.Fatalf("chromedp.Run(jsTest): %v", err)
+		}
+		var results struct {
+			Results []struct {
+				Name  string `json:"name"`
+				OK    bool   `json:"ok"`
+				MS    int    `json:"ms"`
+				Error string `json:"error"`
+			} `json:"results"`
+			Passed int `json:"passed"`
+			Failed int `json:"failed"`
+		}
+		if err := json.Unmarshal([]byte(res), &results); err != nil {
+			t.Fatalf("results %q: %v", res, err)
+		}
+		for _, r := range results.Results {
+			if r.OK {
+				t.Logf("PASS %s (%dms)", r.Name, r.MS)
+			} else {
+				t.Errorf("FAIL %s (%dms)\n%s", r.Name, r.MS, r.Error)
+			}
+		}
+		if results.Passed == 0 {
+			t.Error("no tests ran")
+		}
+		t.Logf("%d passed, %d failed", results.Passed, results.Failed)
 	})
 }
 

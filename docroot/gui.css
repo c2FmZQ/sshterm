@@ -1,0 +1,402 @@
+/*
+ * The optional graphical command panel, shown over the terminal. See gui.mjs.
+ */
+
+.sshterm-gui,
+.sshterm-gui-dialog {
+  --bg: #1e1e1e;
+  --fg: #e0e0e0;
+  --muted: #9a9a9a;
+  --border: #3a3a3a;
+  --input-bg: #2a2a2a;
+  /* The colors have a contrast of at least 4.5:1: --accent and --danger-bg
+   * with --accent-fg, --danger and --ok with --bg. */
+  --accent: #2a76c6;
+  --accent-fg: #ffffff;
+  --danger: #dc5f5c;
+  --danger-bg: #c9302c;
+  --ok: #5cb85c;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 14px;
+  color: var(--fg);
+  background-color: var(--bg);
+}
+
+.sshterm-gui[data-theme='light'],
+.sshterm-gui-dialog[data-theme='light'] {
+  --bg: #f4f4f4;
+  --fg: #111111;
+  --muted: #5f5f5f;
+  --border: #c8c8c8;
+  --input-bg: #ffffff;
+  --accent: #2a6fbd;
+  --danger: #ce312c;
+  --ok: #367d36;
+}
+
+.sshterm-gui[data-theme='green'],
+.sshterm-gui-dialog[data-theme='green'] {
+  --bg: #001f00;
+  --fg: #a8f0a8;
+  --muted: #6fae6f;
+  --border: #0d4d0d;
+  --input-bg: #002f00;
+  --accent: #2b8352;
+}
+
+.sshterm-gui {
+  box-sizing: border-box;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-width: 100vw;
+  border-left: 1px solid var(--border);
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+
+.sshterm-gui[hidden],
+.sshterm-gui [hidden],
+.sshterm-gui-dialog [hidden] {
+  display: none !important;
+}
+
+@media (max-width: 700px) {
+  .sshterm-gui {
+    width: 100vw;
+    border-left: none;
+  }
+}
+
+/* The icon buttons, the new tab button and the panel's toggle button, are
+ * next to the tab buttons. Their label is a blank space as wide as a digit,
+ * so that they have the same size as the tab buttons. The SVG icon is
+ * centered over it. An SVG looks the same everywhere, unlike an emoji, which
+ * depends on the fonts. */
+.sshterm-icon-button {
+  position: relative;
+}
+
+.sshterm-gui-toggle[hidden] {
+  display: none;
+}
+
+.sshterm-icon-button svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.9em;
+  height: 0.9em;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.sshterm-gui *,
+.sshterm-gui-dialog * {
+  box-sizing: border-box;
+}
+
+.sshterm-gui header {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.5em 0.75em;
+  border-bottom: 1px solid var(--border);
+}
+
+.sshterm-gui header .title {
+  font-weight: bold;
+}
+
+.sshterm-gui header .version {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.sshterm-gui header .busy {
+  font-size: 0.8em;
+  padding: 0 0.5em;
+  border-radius: 1em;
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.sshterm-gui header .close {
+  margin-left: auto;
+  font-size: 1.2em;
+  line-height: 1;
+  padding: 0.1em 0.4em;
+}
+
+.sshterm-gui .content {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.sshterm-gui details {
+  border-bottom: 1px solid var(--border);
+}
+
+.sshterm-gui summary {
+  cursor: pointer;
+  padding: 0.5em 0.75em;
+  font-weight: 600;
+  user-select: none;
+}
+
+.sshterm-gui .section-body {
+  padding: 0 0.75em 0.75em;
+}
+
+.sshterm-gui .items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sshterm-gui .items li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+  padding: 0.35em 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.sshterm-gui .items li:last-child {
+  border-bottom: none;
+}
+
+.sshterm-gui .items li.empty {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.sshterm-gui .item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.sshterm-gui .item-main .name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sshterm-gui .item-main .detail {
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 0.8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sshterm-gui .badge {
+  display: inline-block;
+  margin-left: 0.4em;
+  padding: 0 0.4em;
+  border: 1px solid var(--border);
+  border-radius: 0.6em;
+  font-size: 0.75em;
+  color: var(--muted);
+}
+
+.sshterm-gui select.menu {
+  flex: 0 0 auto;
+  width: 2.4em;
+  padding: 0.1em 0;
+  appearance: none;
+  text-align: center;
+  text-align-last: center;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.sshterm-gui .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4em;
+  margin-top: 0.5em;
+}
+
+.sshterm-gui .row,
+.sshterm-gui-dialog .row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2em;
+  margin-bottom: 0.5em;
+}
+
+.sshterm-gui .row.checkbox,
+.sshterm-gui-dialog .row.checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.sshterm-gui .inline {
+  display: flex;
+  gap: 0.4em;
+}
+
+.sshterm-gui .inline input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sshterm-gui label,
+.sshterm-gui-dialog label {
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+.sshterm-gui .row.checkbox label,
+.sshterm-gui-dialog .row.checkbox label {
+  color: var(--fg);
+}
+
+.sshterm-gui input[type='text'],
+.sshterm-gui select,
+.sshterm-gui-dialog input[type='text'],
+.sshterm-gui-dialog input[type='password'],
+.sshterm-gui-dialog select {
+  font: inherit;
+  color: var(--fg);
+  background-color: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.3em 0.4em;
+  width: 100%;
+}
+
+.sshterm-gui button,
+.sshterm-gui-dialog button {
+  font: inherit;
+  color: var(--fg);
+  background-color: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.3em 0.7em;
+  cursor: pointer;
+}
+
+.sshterm-gui button:hover:not(:disabled),
+.sshterm-gui-dialog button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.sshterm-gui button.primary,
+.sshterm-gui-dialog button.primary {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.sshterm-gui button.danger,
+.sshterm-gui-dialog button.danger {
+  border-color: var(--danger);
+}
+
+.sshterm-gui-dialog button.primary.danger {
+  background-color: var(--danger-bg);
+  border-color: var(--danger-bg);
+  color: var(--accent-fg);
+}
+
+.sshterm-gui button:disabled,
+.sshterm-gui select:disabled,
+.sshterm-gui input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sshterm-gui :focus-visible,
+.sshterm-gui-dialog :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sshterm-gui .status {
+  min-height: 1.8em;
+  padding: 0.3em 0.75em;
+  border-top: 1px solid var(--border);
+  font-size: 0.85em;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sshterm-gui .status.ok {
+  color: var(--ok);
+}
+
+.sshterm-gui .status.error {
+  color: var(--danger);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.sshterm-gui-dialog {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1em 1.25em;
+  width: min(420px, 92vw);
+}
+
+.sshterm-gui-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+.sshterm-gui-dialog h2 {
+  font-size: 1.1em;
+  margin: 0 0 0.75em;
+}
+
+.sshterm-gui-dialog.wide {
+  width: min(640px, 92vw);
+}
+
+.sshterm-gui-dialog .message {
+  margin: 0.5em 0;
+  white-space: pre-wrap;
+}
+
+.sshterm-gui-dialog pre.message {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8em;
+  max-height: 50vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background-color: var(--input-bg);
+}
+
+.sshterm-gui-dialog .choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4em;
+  margin-top: 1em;
+}
+
+.sshterm-gui-dialog .choices button {
+  text-align: left;
+}
+
+.sshterm-gui-dialog .help {
+  font-size: 0.8em;
+  color: var(--muted);
+}
+
+.sshterm-gui-dialog .buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5em;
+  margin-top: 1em;
+}
