@@ -92,11 +92,11 @@ function fakeApps(t, { bridge = true, fail = false, startError = null } = {}) {
   return apps;
 }
 
-// tabs returns a new TabManager in a container that is removed after the
-// test.
-function tabs(t, apps) {
+// tabs returns a new TabManager in a container, width pixels wide, that is
+// removed after the test.
+function tabs(t, apps, { width = 640 } = {}) {
   const container = document.createElement('div');
-  container.style = 'position: relative; width: 640px; height: 320px;';
+  container.style = `position: relative; width: ${width}px; height: 320px;`;
   const parent = document.createElement('div');
   container.appendChild(parent);
   document.body.appendChild(container);
@@ -105,6 +105,9 @@ function tabs(t, apps) {
   const tm = new TabManager(parent);
   t.cleanup(async () => {
     closeDialogs();
+    // The terminals render the size that they fit to in the next frame.
+    // xterm (5.5) throws if a terminal is disposed before that.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     for (const app of apps ?? []) app.finish?.('closed');
     await sleep(10);
     tm.buttons?.remove();
@@ -148,6 +151,18 @@ test('TabManager opens a tab', async t => {
   assert.deepEqual(selected(tm), ['button-2']);
   button(tm.buttons, '1').click();
   assert.deepEqual(selected(tm), ['button-1']);
+});
+
+test('TabManager fits the terminals in a narrow window', async t => {
+  // E.g. a phone, narrower than the 80 columns that a terminal starts with.
+  const apps = fakeApps(t);
+  const { tm, container } = tabs(t, apps, { width: 320 });
+  await waitFor(() => apps.length === 1, 'the app');
+  const term = apps[0].cfg.term;
+  assert.ok(term.cols < 40, `the terminal has ${term.cols} columns`);
+  assert.ok(tm.parent.scrollWidth <= container.clientWidth, `the terminals are ${tm.parent.scrollWidth}px wide`);
+  const screen = tm.screens['button-1'].e.getBoundingClientRect();
+  assert.ok(screen.right <= container.getBoundingClientRect().right, 'the terminal is wider than the window');
 });
 
 test('TabManager shows the state of the selected tab in the panel', async t => {

@@ -184,7 +184,13 @@ export function tabShortcut(e) {
 export class TabManager {
   constructor(parent) {
     this.parent = parent;
+    // The terminals are on top of each other, in one cell. The cell can be
+    // narrower than the terminals: they fit themselves in it. Otherwise, the
+    // cell would be as wide as a terminal of 80 columns, the size before it
+    // fits, and wider than a phone's screen.
     this.parent.style.display = 'grid';
+    this.parent.style.gridTemplateColumns = 'minmax(0, 1fr)';
+    this.parent.style.gridTemplateRows = 'minmax(0, 1fr)';
     this.buttons = null;
     this.count = 1;
     this.screens = {};
