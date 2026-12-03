@@ -227,6 +227,7 @@ export class TabManager {
       // Holding the keys doesn't open more tabs.
       if (!e.repeat) this.addScreen();
     } else {
+      if (!ids.length) return;
       const i = ids.findIndex(id => this.screens[id].selected);
       const step = action === 'next' ? 1 : -1;
       this.selectScreen(ids[(i + step + ids.length) % ids.length]);
@@ -302,7 +303,11 @@ export class TabManager {
       const title = sanitizeTitle(rawTitle) || 'sshterm';
       this.screens[b.id].title = title;
       this.screens[b.id].b.title = title;
-      document.querySelector('head title').textContent = title;
+      // The page's title is the selected tab's. selectScreen sets it when
+      // the tab is selected.
+      if (this.screens[b.id].selected) {
+        document.querySelector('head title').textContent = title;
+      }
       if (title !== 'sshterm') {
         this._showMessage(e, title);
       }

@@ -201,6 +201,15 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 
 	select {
 	case <-ctx.Done():
+		// The caller stops waiting. The line is usually read as soon as
+		// it is queued, and then the command runs to its end, like one
+		// that the user typed. If it is still queued, it doesn't run.
+		a.guiMu.Lock()
+		if a.execReq == req {
+			a.execReq = nil
+			a.term.DropInjected()
+		}
+		a.guiMu.Unlock()
 		return ctx.Err()
 	case err := <-req.done:
 		return err

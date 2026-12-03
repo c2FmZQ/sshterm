@@ -406,6 +406,7 @@ test('TabManager shows the title and the bell', async t => {
   assert.equal(document.title, 'sshterm');
   term.write('\x1b]0;background\x07');
   await waitFor(() => tm.screens['button-1'].title === 'background', 'the title');
+  assert.equal(document.title, 'sshterm');
   button(tm.buttons, '1').click();
   assert.equal(document.title, 'background');
 

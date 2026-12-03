@@ -200,6 +200,10 @@ func TestGUIExec(t *testing.T) {
 	if err := a.Exec(context.Background(), []string{"keys", "list"}); !errors.Is(err, app.ErrBusy) {
 		t.Errorf("Exec() after exit = %v, want ErrBusy", err)
 	}
+	// The panel may still ask for the state, after the database is closed.
+	if got, want := a.State().JumpHosts, "it's a host"; got != want {
+		t.Errorf("JumpHosts after exit = %q, want %q", got, want)
+	}
 }
 
 // fakePrompts answers the prompts of the commands that Exec runs, like the

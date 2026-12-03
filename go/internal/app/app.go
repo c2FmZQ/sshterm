@@ -409,8 +409,13 @@ func (a *App) Run() error {
 		a.setTheme(theme)
 	}
 	defer func() {
+		// State may still be called, e.g. by the panel. It must not use
+		// the closed database, or close it while it reads it.
+		a.cmdMu.Lock()
+		defer a.cmdMu.Unlock()
 		if a.db != nil {
 			a.db.Close()
+			a.db = nil
 		}
 	}()
 	// State has the data even if a command is running when it is first
