@@ -462,13 +462,23 @@ func (t *Terminal) ReadCommandLine() (line string, err error) {
 	return t.ReadLine()
 }
 
+// MaxLineLength is the length, in runes, of the longest line that the
+// terminal reads. It is the limit of golang.org/x/term, which drops the
+// characters past it.
+const MaxLineLength = 4096
+
 // Inject queues line to be read by ReadCommandLine as if it was typed by the
 // user: it is echoed and added to the history. Any text that the user already
 // typed on the current line is replaced. The line must not contain control
-// characters. Inject returns false if another line is already queued.
+// characters, or more than MaxLineLength runes. Inject returns false if
+// another line is already queued.
 func (t *Terminal) Inject(line string) bool {
+	// The line starts with the End key, ESC [ F. If the user's last input
+	// was the start of an escape sequence, e.g. a lone ESC, golang.org/x/term
+	// is waiting for the rest of it, and the F ends it. Otherwise, End
+	// moves the cursor to the end of the line, like ^E.
 	select {
-	case t.tw.injectCh <- []byte("\x05\x15" + line + "\r"): // ^E ^U line ENTER
+	case t.tw.injectCh <- []byte("\x1b[F\x05\x15" + line + "\r"): // End ^E ^U line ENTER
 		return true
 	default:
 		return false

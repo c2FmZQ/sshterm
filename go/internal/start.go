@@ -85,12 +85,16 @@ func Start(this js.Value, args []js.Value) (result any) {
 		if err != nil {
 			return nil, err
 		}
-		obj := a.GUIBridge()
-		obj["close"] = js.FuncOf(func(this js.Value, args []js.Value) any {
+		obj, release := a.GUIBridge()
+		closeFunc := js.FuncOf(func(this js.Value, args []js.Value) any {
 			a.Stop()
 			return nil
 		})
+		obj["close"] = closeFunc
 		obj["done"] = jsutil.NewPromise(func() (any, error) {
+			// The functions keep the app alive.
+			defer closeFunc.Release()
+			defer release()
 			for {
 				if err := a.Run(); err != io.EOF {
 					if err == context.Canceled {

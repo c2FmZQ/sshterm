@@ -318,10 +318,7 @@ export class GuiPanel {
 
   updateVisibility() {
     const state = this.state;
-    if (this.screen && !state) {
-      // Keep the panel as it is until the tab reports its state.
-      return;
-    }
+    // Until the tab reports its state, the panel is hidden.
     const gui = !!state?.gui;
     if (!gui) {
       this.open = false;
@@ -329,7 +326,7 @@ export class GuiPanel {
       // The user just turned on the panel.
       this.open = true;
     }
-    this.lastGui = gui;
+    if (state) this.lastGui = gui;
     this.toggleButton.hidden = !gui;
     this.toggleButton.setAttribute('aria-expanded', this.open ? 'true' : 'false');
     this.root.hidden = !this.open;
@@ -595,6 +592,12 @@ export class GuiPanel {
     const state = this.state;
     // While the GUI is off, the state only has gui: false.
     if (!state?.gui) return;
+    // Rebuilding the lists would close their menus, so it is only done when
+    // the state changed, e.g. not when another tab ran a command that
+    // changed nothing here.
+    const json = JSON.stringify(state);
+    if (json === this.shownState) return;
+    this.shownState = json;
 
     this.root.dataset.theme = this.theme;
     this.version.textContent = state.version || '';
@@ -613,7 +616,9 @@ export class GuiPanel {
     this.persist.checked = state.persist;
     this.persist.disabled = !state.ready || state.persistLocked;
     this.themeSelect.value = state.theme || 'dark';
-    if (document.activeElement !== this.jumpHostsInput) {
+    // Keep what the user is typing, unless the saved value changed.
+    if (state.jumpHosts !== this.shownJumpHosts) {
+      this.shownJumpHosts = state.jumpHosts;
       this.jumpHostsInput.value = state.jumpHosts;
     }
   }

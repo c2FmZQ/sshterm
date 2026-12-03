@@ -149,9 +149,14 @@ func TestGUIExec(t *testing.T) {
 	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "invalid character") {
 		t.Errorf("Exec() with control character = %v, want invalid character", err)
 	}
+	ch = execAsync(a, "ep", "add", "x", strings.Repeat("a", terminal.MaxLineLength))
+	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("Exec() with long line = %v, want too long", err)
+	}
 
-	// The text that the user already typed is replaced.
-	script(t, []line{{Type: "keys gen"}})
+	// The text that the user already typed is replaced, even when it ends
+	// with the start of an escape sequence.
+	script(t, []line{{Type: "keys gen\x1b", Expect: "keys gen"}})
 	terminalIO.Reset()
 	ch = execAsync(a, "set", "gui", "off")
 	if err := waitExec(t, ch); err != nil {

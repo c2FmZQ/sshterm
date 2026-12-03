@@ -42,6 +42,7 @@ import (
 	"sync"
 	"syscall/js"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -157,6 +158,9 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 	req := &execRequest{
 		line: shellwords.Join(args),
 		done: make(chan error, 1),
+	}
+	if utf8.RuneCountInString(req.line) > terminal.MaxLineLength {
+		return fmt.Errorf("%w: command too long", errInvalidCommand)
 	}
 	a.guiMu.Lock()
 	if a.term == nil || a.execReq != nil || !a.atPrompt.Load() || a.inShell.Load() {
@@ -283,8 +287,10 @@ func (a *App) changeNotifier(ctx context.Context) {
 		if f == nil {
 			continue
 		}
-		// While the GUI is off, the panel only needs to know that, and
-		// the snapshot, which may reload the data, isn't worth it.
+		// While the GUI is off, the panel only needs to know that. The
+		// params, which have the gui setting, may have been changed by
+		// another tab.
+		a.tryRefreshDB()
 		state := GUIState{}
 		if a.guiEnabled() {
 			state = a.State()
@@ -297,14 +303,18 @@ func (a *App) changeNotifier(ctx context.Context) {
 	}
 }
 
-// State returns a snapshot of the app's state.
-func (a *App) State() GUIState {
-	// Reload the data that other tabs may have changed, but not while a
-	// command is using it.
+// tryRefreshDB reloads the data that other tabs may have changed, but not
+// while a command is using it.
+func (a *App) tryRefreshDB() {
 	if a.cmdMu.TryLock() {
 		a.refreshDB()
 		a.cmdMu.Unlock()
 	}
+}
+
+// State returns a snapshot of the app's state.
+func (a *App) State() GUIState {
+	a.tryRefreshDB()
 
 	state := GUIState{
 		GUI:           a.guiEnabled(),
@@ -403,80 +413,100 @@ func (a *App) State() GUIState {
 //     is an AbortSignal that is aborted when the command is canceled, e.g.
 //     when the tab is closed: cb should then stop asking. onPrompt returns a
 //     function that unregisters cb.
-func (a *App) GUIBridge() map[string]any {
-	return map[string]any{
-		"exec": js.FuncOf(func(this js.Value, args []js.Value) any {
-			var argv []string
-			if len(args) == 1 && args[0].InstanceOf(jsutil.Array) {
-				for i := range args[0].Length() {
-					v := args[0].Index(i)
-					if v.Type() != js.TypeString {
-						argv = nil
-						break
-					}
-					argv = append(argv, v.String())
+//
+// release releases the functions. They must not be called after that.
+func (a *App) GUIBridge() (funcs map[string]any, release func()) {
+	exec := js.FuncOf(func(this js.Value, args []js.Value) any {
+		var argv []string
+		if len(args) == 1 && args[0].InstanceOf(jsutil.Array) {
+			for i := range args[0].Length() {
+				v := args[0].Index(i)
+				if v.Type() != js.TypeString {
+					argv = nil
+					break
 				}
+				argv = append(argv, v.String())
 			}
-			var cb js.Func
-			cb = js.FuncOf(func(this js.Value, args []js.Value) any {
-				cb.Release()
-				resolve, reject := args[0], args[1]
-				go func() {
-					var err error
-					if len(argv) == 0 {
-						err = fmt.Errorf("%w: expected an array of strings", errInvalidCommand)
-					} else {
-						err = a.Exec(context.Background(), argv)
-					}
-					if err == nil {
-						resolve.Invoke()
-						return
-					}
-					e := jsutil.Error.New(err.Error())
-					e.Set("notRun", errors.Is(err, ErrBusy) || errors.Is(err, errInvalidCommand))
-					reject.Invoke(e)
-				}()
-				return nil
-			})
-			return jsutil.Promise.New(cb)
-		}),
-		"onChange": js.FuncOf(func(this js.Value, args []js.Value) any {
-			if len(args) != 1 || args[0].Type() != js.TypeFunction {
-				return jsutil.Error.New("onChange: expected a function")
-			}
-			cb := args[0]
-			a.SetChangeListener(func(state GUIState) {
-				v, err := stateToJS(state)
-				if err != nil {
+		}
+		var cb js.Func
+		cb = js.FuncOf(func(this js.Value, args []js.Value) any {
+			cb.Release()
+			resolve, reject := args[0], args[1]
+			go func() {
+				var err error
+				if len(argv) == 0 {
+					err = fmt.Errorf("%w: expected an array of strings", errInvalidCommand)
+				} else {
+					err = a.Exec(context.Background(), argv)
+				}
+				if err == nil {
+					resolve.Invoke()
 					return
 				}
-				cb.Invoke(v)
-			})
-			var unregister js.Func
-			unregister = js.FuncOf(func(this js.Value, args []js.Value) any {
-				a.SetChangeListener(nil)
-				unregister.Release()
-				return nil
-			})
-			return unregister
-		}),
-		"onPrompt": js.FuncOf(func(this js.Value, args []js.Value) any {
+				e := jsutil.Error.New(err.Error())
+				e.Set("notRun", errors.Is(err, ErrBusy) || errors.Is(err, errInvalidCommand))
+				reject.Invoke(e)
+			}()
+			return nil
+		})
+		return jsutil.Promise.New(cb)
+	})
+	// register returns a javascript function that calls set with its
+	// argument, a function, and returns a function that calls set with
+	// null, unless the javascript function was called again since.
+	register := func(name string, set func(cb js.Value)) js.Func {
+		var last int
+		return js.FuncOf(func(this js.Value, args []js.Value) any {
 			if len(args) != 1 || args[0].Type() != js.TypeFunction {
-				return jsutil.Error.New("onPrompt: expected a function")
+				return jsutil.Error.New(name + ": expected a function")
 			}
-			cb := args[0]
-			a.SetGUIPromptHandler(func(ctx context.Context, req terminal.PromptRequest) (string, bool) {
-				return jsPrompt(ctx, cb, req)
-			})
+			last++
+			id := last
+			set(args[0])
 			var unregister js.Func
 			unregister = js.FuncOf(func(this js.Value, args []js.Value) any {
-				a.SetGUIPromptHandler(nil)
+				if last == id {
+					set(js.Null())
+				}
 				unregister.Release()
 				return nil
 			})
 			return unregister
-		}),
+		})
 	}
+	onChange := register("onChange", func(cb js.Value) {
+		if cb.IsNull() {
+			a.SetChangeListener(nil)
+			return
+		}
+		a.SetChangeListener(func(state GUIState) {
+			v, err := stateToJS(state)
+			if err != nil {
+				return
+			}
+			cb.Invoke(v)
+		})
+	})
+	onPrompt := register("onPrompt", func(cb js.Value) {
+		if cb.IsNull() {
+			a.SetGUIPromptHandler(nil)
+			return
+		}
+		a.SetGUIPromptHandler(func(ctx context.Context, req terminal.PromptRequest) (string, bool) {
+			return jsPrompt(ctx, cb, req)
+		})
+	})
+	funcs = map[string]any{
+		"exec":     exec,
+		"onChange": onChange,
+		"onPrompt": onPrompt,
+	}
+	release = func() {
+		exec.Release()
+		onChange.Release()
+		onPrompt.Release()
+	}
+	return funcs, release
 }
 
 // jsPrompt asks the javascript function cb to answer req. See onPrompt in

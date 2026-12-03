@@ -279,8 +279,11 @@ export class TabManager {
         if (screen.selected) this.gui.setScreen(screen);
       });
       // The prompts of the commands that the panel starts are shown in
-      // dialogs.
-      screen.unsubscribePrompt = app.onPrompt((req, signal) => this.gui.prompt(req, signal));
+      // dialogs, over the tab where the command runs.
+      screen.unsubscribePrompt = app.onPrompt((req, signal) => {
+        if (!screen.selected) this.selectScreen(b.id);
+        return this.gui.prompt(req, signal);
+      });
     }
 
     app.done
