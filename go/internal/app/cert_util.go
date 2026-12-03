@@ -31,6 +31,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -116,4 +118,32 @@ func matchHostnames(patterns []string, names ...string) bool {
 		}
 	}
 	return false
+}
+
+// authorizedKey returns pub in authorized_keys format, on one line, with
+// comment at the end. The comment is left out if it could change the meaning
+// of the line where it is pasted, e.g. with a newline.
+func authorizedKey(pub ssh.PublicKey, comment string) string {
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	comment = strings.TrimSpace(comment)
+	if comment == "" || !utf8.ValidString(comment) || strings.ContainsFunc(comment, unicode.IsControl) {
+		return line
+	}
+	return line + " " + comment
+}
+
+// certAuthorityLine returns an authorized_keys line that trusts the
+// certificates of authorityKey, the authority of cert, for the first
+// principal of cert. The principal is left out if it can't be quoted, e.g.
+// with a comma, which would add another principal.
+func certAuthorityLine(cert *ssh.Certificate, authorityKey string) string {
+	if len(cert.ValidPrincipals) > 0 {
+		p := cert.ValidPrincipals[0]
+		if p != "" && utf8.ValidString(p) && !strings.ContainsFunc(p, func(r rune) bool {
+			return unicode.IsControl(r) || r == '"' || r == '\\' || r == ','
+		}) {
+			return `cert-authority,principals="` + p + `" ` + authorityKey
+		}
+	}
+	return "cert-authority " + authorityKey
 }

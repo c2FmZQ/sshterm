@@ -91,6 +91,15 @@ type GUIKey struct {
 	WebAuthn    bool   `json:"webauthn,omitempty"`
 	Certificate bool   `json:"certificate,omitempty"`
 	InAgent     bool   `json:"inAgent,omitempty"`
+	// PublicKey is the public key in authorized_keys format.
+	PublicKey string `json:"publicKey,omitempty"`
+	// AuthorityKey is the public key of the authority that signed the
+	// key's certificate, e.g. the identity provider's, if it has one.
+	AuthorityKey string `json:"authorityKey,omitempty"`
+	// CertAuthority is an authorized_keys line that trusts the
+	// certificates of AuthorityKey for the first principal of the key's
+	// certificate.
+	CertAuthority string `json:"certAuthority,omitempty"`
 }
 
 type GUIEndpoint struct {
@@ -103,12 +112,14 @@ type GUIHost struct {
 	Name        string `json:"name"`
 	Type        string `json:"type,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+	PublicKey   string `json:"publicKey,omitempty"`
 }
 
 type GUIAuthority struct {
 	Name        string   `json:"name"`
 	Fingerprint string   `json:"fingerprint"`
 	Hostnames   []string `json:"hostnames"`
+	PublicKey   string   `json:"publicKey,omitempty"`
 }
 
 type GUIAgent struct {
@@ -403,6 +414,11 @@ func (a *App) State() GUIState {
 			gk.Type = pub.Type()
 			gk.Fingerprint = ssh.FingerprintSHA256(pub)
 			gk.InAgent = inAgent[gk.Fingerprint]
+			gk.PublicKey = authorizedKey(pub, k.Name)
+		}
+		if cert := k.parseCert(); cert != nil {
+			gk.AuthorityKey = authorizedKey(cert.SignatureKey, k.Provider)
+			gk.CertAuthority = certAuthorityLine(cert, gk.AuthorityKey)
 		}
 		state.Keys = append(state.Keys, gk)
 	}
@@ -418,16 +434,21 @@ func (a *App) State() GUIState {
 		if pub, err := ssh.ParsePublicKey(h.Key); err == nil {
 			gh.Type = pub.Type()
 			gh.Fingerprint = ssh.FingerprintSHA256(pub)
+			gh.PublicKey = authorizedKey(pub, h.Name)
 		}
 		state.Hosts = append(state.Hosts, gh)
 	}
 	for _, ca := range a.data.Authorities {
 		hostnames := append([]string{}, ca.Hostnames...)
-		state.Authorities = append(state.Authorities, GUIAuthority{
+		gca := GUIAuthority{
 			Name:        ca.Name,
 			Fingerprint: ca.Fingerprint,
 			Hostnames:   hostnames,
-		})
+		}
+		if pub, err := ssh.ParsePublicKey(ca.Public); err == nil {
+			gca.PublicKey = authorizedKey(pub, ca.Name)
+		}
+		state.Authorities = append(state.Authorities, gca)
 	}
 	sort.Slice(state.Keys, func(i, j int) bool { return state.Keys[i].Name < state.Keys[j].Name })
 	sort.Slice(state.Endpoints, func(i, j int) bool { return state.Endpoints[i].Name < state.Endpoints[j].Name })

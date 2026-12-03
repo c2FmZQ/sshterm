@@ -321,6 +321,8 @@ For this to work, you only need a configured endpoint for the *first* jump host.
 
 The command panel, which is on unless it is turned off with `set gui off` (or `"gui": false` in `config.json`), shows the keys, agent, endpoints, known hosts, and certificate authorities, with menus and dialogs to manage them, and a form to start `ssh` and `sftp` connections. Open it with the ☰ button next to the tab buttons, or with `ALT-C` at the `sshterm>` prompt, which also puts the cursor in the connect form. It appears over the terminal, and closes when you click ×, press Escape, or run a command.
 
+The menus of the keys, known hosts, and certificate authorities can also copy their public keys to the clipboard. For a key with a certificate, they can copy the public key of the authority that signed it, e.g. the identity provider's, or a `cert-authority` line to add to `~/.ssh/authorized_keys` on a server, so that it accepts the certificates of that authority for the certificate's first principal, e.g. `cert-authority,principals="alice" ssh-ed25519 AAAA… https://idp.example.com/cert`.
+
 ![command panel](https://github.com/c2FmZQ/sshterm/blob/main/images/sshterm-gui.png "SSH Term with the command panel")
 
 The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. When a command that the panel started needs more input, e.g. a passphrase, a confirmation, or whether to trust a host key, it asks in a dialog. The questions and answers are also shown in the terminal, except secrets. Commands that you type always ask in the terminal. The panel is disabled while a command or a session is running in the current tab.

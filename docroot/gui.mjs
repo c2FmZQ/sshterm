@@ -442,6 +442,18 @@ export class GuiPanel {
     }
   }
 
+  // copy puts text in the clipboard. The panel stays open, and what is
+  // the description of the text in the status line.
+  async copy(text, what) {
+    try {
+      if (!navigator.clipboard) throw new Error('the clipboard is not available');
+      await navigator.clipboard.writeText(text);
+      this.setStatus('Copied ' + what, 'ok');
+    } catch (err) {
+      this.setStatus(`Can't copy ${what}: ${err.message}`, 'error');
+    }
+  }
+
   setStatus(text, kind = '') {
     this.status.textContent = text;
     this.status.className = 'status ' + kind;
@@ -733,6 +745,11 @@ export class GuiPanel {
         k.webauthn && 'security key',
       ], [
         ['Show', () => this.run(args(['keys', 'show'], k.name))],
+        k.publicKey && ['Copy public key', () => this.copy(k.publicKey, `the public key of ${k.name}`)],
+        k.authorityKey && [k.provider ? 'Copy IdP public key' : 'Copy CA public key',
+          () => this.copy(k.authorityKey, `the public key of the authority of ${k.name}`)],
+        k.certAuthority && ['Copy cert-authority line',
+          () => this.copy(k.certAuthority, `the cert-authority line of the authority of ${k.name}`)],
         k.inAgent
           ? ['Remove from agent', () => this.run(args(['agent', 'remove'], k.name))]
           : ['Add to agent', () => this.run(args(['agent', 'add'], k.name))],
@@ -891,6 +908,7 @@ export class GuiPanel {
     for (const host of state.hosts) {
       this.hostsList.appendChild(this.item(host.name, [host.fingerprint && `${host.type} ${host.fingerprint}`], [], [
         ['Connect…', () => this.prefillConnect(host.name)],
+        host.publicKey && ['Copy public key', () => this.copy(host.publicKey, `the host key of ${host.name}`)],
         ['Delete', async () => {
           if (await confirmDialog('Delete known host', `Delete the host key of ${host.name}?`, 'Delete', this.theme)) {
             this.run(args(['hosts', 'delete'], host.name));
@@ -907,6 +925,7 @@ export class GuiPanel {
     }
     for (const ca of state.authorities) {
       this.authoritiesList.appendChild(this.item(ca.name, [ca.fingerprint, 'Hostnames: ' + (ca.hostnames.join(', ') || 'none')], [], [
+        ca.publicKey && ['Copy public key', () => this.copy(ca.publicKey, `the public key of ${ca.name}`)],
         ['Add hostnames…', () => this.addAuthorityHostnames(ca)],
         ca.hostnames.length && ['Remove a hostname…', () => this.removeAuthorityHostname(ca)],
         ['Delete', () => this.run(args(['ca', 'delete'], ca.name))],

@@ -29,6 +29,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -390,11 +393,80 @@ func TestGUIPrompts(t *testing.T) {
 	if p := got[1]; p.Kind != terminal.PromptPassword || p.Question != "[test-server] Password" {
 		t.Errorf("password request = %+v", p)
 	}
-	if hosts := a.State().Hosts; len(hosts) != 1 || hosts[0].Name != "test-server" {
+	if hosts := a.State().Hosts; len(hosts) != 1 || hosts[0].Name != "test-server" || !regexp.MustCompile(`^ssh-ed25519 AAAA\S+ test-server$`).MatchString(hosts[0].PublicKey) {
 		t.Errorf("Hosts = %+v", hosts)
 	}
 
 	script(t, []line{{Wait: time.Second, Type: "\n\n"}, {Expect: prompt}, {Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+// The state has the public keys that the panel copies.
+func TestGUIPublicKeys(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	// The test server's CA, which also signs the certificates of ./cert.
+	resp, err := http.Get("/cakey")
+	if err != nil {
+		t.Fatalf("/cakey: %v", err)
+	}
+	caKey, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("Body: %v", err)
+	}
+	caPub := strings.Join(strings.Fields(string(caKey))[:2], " ")
+	fileUploader.enqueue("testca.pub", "text/plain", int64(len(caKey)), caKey)
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+		{Type: "ca import testca test-server\n", Expect: prompt},
+		{Type: "keys generate k1\n", Expect: "Enter a passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+		{Type: "foobar\n", Expect: prompt},
+		{Type: "keys generate --idp=./cert k2\n", Expect: "Enter a passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+		{Type: "foobar\n", Expect: prompt},
+		// Gets the certificate.
+		{Type: "keys show k2\n", Expect: "Certificate: "},
+		{Expect: prompt},
+	})
+	waitReady(t, a)
+
+	s := a.State()
+	if len(s.Keys) != 2 {
+		t.Fatalf("Keys = %+v", s.Keys)
+	}
+	k1, k2 := s.Keys[0], s.Keys[1]
+	if !regexp.MustCompile(`^ssh-ed25519 AAAA\S+ k1$`).MatchString(k1.PublicKey) || k1.AuthorityKey != "" || k1.CertAuthority != "" {
+		t.Errorf("k1 = %+v", k1)
+	}
+	if !regexp.MustCompile(`^ssh-ed25519 AAAA\S+ k2$`).MatchString(k2.PublicKey) {
+		t.Errorf("k2.PublicKey = %q", k2.PublicKey)
+	}
+	if got, want := k2.AuthorityKey, caPub+" ./cert"; got != want {
+		t.Errorf("k2.AuthorityKey = %q, want %q", got, want)
+	}
+	if got, want := k2.CertAuthority, `cert-authority,principals="testuser" `+caPub+" ./cert"; got != want {
+		t.Errorf("k2.CertAuthority = %q, want %q", got, want)
+	}
+	if len(s.Authorities) != 1 || s.Authorities[0].PublicKey != caPub+" testca" {
+		t.Errorf("Authorities = %+v, want the public key %q", s.Authorities, caPub+" testca")
+	}
+
+	script(t, []line{{Type: "exit\n"}})
 	if err := <-result; err != nil {
 		t.Fatalf("Run(): %v", err)
 	}

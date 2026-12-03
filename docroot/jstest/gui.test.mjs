@@ -104,7 +104,10 @@ function isOpen(panel) {
 function fullState(overrides = {}) {
   return state({
     keys: [
-      { name: 'k1', type: 'ssh-ed25519', fingerprint: 'SHA256:aaa', certificate: true, inAgent: true },
+      {
+        name: 'k1', type: 'ssh-ed25519', fingerprint: 'SHA256:aaa', certificate: true, inAgent: true,
+        publicKey: 'ssh-ed25519 AAAAk1 k1', authorityKey: 'ssh-ed25519 AAAAca', certAuthority: 'cert-authority,principals="alice" ssh-ed25519 AAAAca',
+      },
       { name: 'k2', type: 'sk-ecdsa-sha2-nistp256@openssh.com', fingerprint: 'SHA256:bbb', provider: 'https://idp.example.com', webauthn: true },
     ],
     endpoints: [
@@ -112,11 +115,11 @@ function fullState(overrides = {}) {
       { name: 'ep2', url: './websocket' },
     ],
     hosts: [
-      { name: 'ep1', type: 'ssh-ed25519', fingerprint: 'SHA256:hhh' },
+      { name: 'ep1', type: 'ssh-ed25519', fingerprint: 'SHA256:hhh', publicKey: 'ssh-ed25519 AAAAhhh ep1' },
       { name: 'other', type: 'ssh-rsa', fingerprint: 'SHA256:iii' },
     ],
     authorities: [
-      { name: 'ca1', fingerprint: 'SHA256:ccc', hostnames: ['a.example.com', '*.b.example.com'] },
+      { name: 'ca1', fingerprint: 'SHA256:ccc', hostnames: ['a.example.com', '*.b.example.com'], publicKey: 'ssh-ed25519 AAAAccc ca1' },
       { name: 'ca2', fingerprint: 'SHA256:ddd', hostnames: [] },
     ],
     agent: { locked: false, keys: [{ name: 'k1', type: 'ssh-ed25519', fingerprint: 'SHA256:aaa' }] },
@@ -537,7 +540,8 @@ test('panel shows the keys', async t => {
   const k1 = item(panel, 'Keys', 'k1');
   assert.deepEqual(texts(k1, '.badge'), ['agent', 'cert']);
   assert.deepEqual(texts(k1, '.detail'), ['ssh-ed25519 SHA256:aaa']);
-  assert.deepEqual(menuLabels(k1), ['Show', 'Remove from agent', 'Export public key', 'Export private key', 'Change passphrase', 'Import certificate', 'Delete']);
+  assert.deepEqual(menuLabels(k1), ['Show', 'Copy public key', 'Copy CA public key', 'Copy cert-authority line',
+    'Remove from agent', 'Export public key', 'Export private key', 'Change passphrase', 'Import certificate', 'Delete']);
   assert.equal(k1.querySelector('select.menu').getAttribute('aria-label'), 'Actions for k1');
 
   const k2 = item(panel, 'Keys', 'k2');
@@ -545,6 +549,16 @@ test('panel shows the keys', async t => {
   assert.deepEqual(texts(k2, '.detail'), ['sk-ecdsa-sha2-nistp256@openssh.com SHA256:bbb', 'Identity provider: https://idp.example.com']);
   // The certificates of keys with an identity provider come from the provider.
   assert.deepEqual(menuLabels(k2), ['Show', 'Add to agent', 'Export public key', 'Export private key', 'Change passphrase', 'Delete']);
+
+  // The authority of a key with an identity provider is the provider.
+  setState(fullState({
+    keys: [{
+      name: 'k3', type: 'ssh-ed25519', fingerprint: 'SHA256:eee', provider: 'https://idp.example.com', certificate: true,
+      publicKey: 'ssh-ed25519 AAAAk3 k3', authorityKey: 'ssh-ed25519 AAAAidp https://idp.example.com',
+      certAuthority: 'cert-authority ssh-ed25519 AAAAidp https://idp.example.com',
+    }],
+  }));
+  assert.deepEqual(menuLabels(item(panel, 'Keys', 'k3')).slice(0, 4), ['Show', 'Copy public key', 'Copy IdP public key', 'Copy cert-authority line']);
 
   setState(state());
   assert.deepEqual(items(panel, 'Keys').map(li => li.textContent), ['No keys']);
@@ -580,9 +594,10 @@ test('panel shows the endpoints, hosts, and authorities', async t => {
 
   assert.deepEqual(texts(item(panel, 'Known hosts', 'other'), '.detail'), ['ssh-rsa SHA256:iii']);
   assert.deepEqual(menuLabels(item(panel, 'Known hosts', 'other')), ['Connect…', 'Delete']);
+  assert.deepEqual(menuLabels(item(panel, 'Known hosts', 'ep1')), ['Connect…', 'Copy public key', 'Delete']);
 
   assert.deepEqual(texts(item(panel, 'Certificate authorities', 'ca1'), '.detail'), ['SHA256:ccc', 'Hostnames: a.example.com, *.b.example.com']);
-  assert.deepEqual(menuLabels(item(panel, 'Certificate authorities', 'ca1')), ['Add hostnames…', 'Remove a hostname…', 'Delete']);
+  assert.deepEqual(menuLabels(item(panel, 'Certificate authorities', 'ca1')), ['Copy public key', 'Add hostnames…', 'Remove a hostname…', 'Delete']);
   assert.deepEqual(texts(item(panel, 'Certificate authorities', 'ca2'), '.detail'), ['SHA256:ddd', 'Hostnames: none']);
   assert.deepEqual(menuLabels(item(panel, 'Certificate authorities', 'ca2')), ['Add hostnames…', 'Delete']);
 
@@ -818,6 +833,54 @@ test('names that start with - are not flags', async t => {
   const d = await openDialog();
   fill(d, 'hostnames', '-a -b');
   await expectRun(app, () => submit(d), ['ca', 'add-hostname', 'ca', '-a', '-b']);
+});
+
+// fakeClipboard replaces the clipboard during the test. It returns the
+// texts that were copied. With fail, copying fails.
+function fakeClipboard(t, fail) {
+  const copied = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async text => {
+        if (fail) throw new Error('denied');
+        copied.push(text);
+      },
+    },
+  });
+  t.cleanup(() => delete navigator.clipboard);
+  return copied;
+}
+
+test('copy the public keys', async t => {
+  const copied = fakeClipboard(t);
+  const { panel, app } = setup(t, fullState());
+  panel.setOpen(true);
+  // copy waits for the copy that f does, and checks it.
+  const copy = async (f, want, wantStatus) => {
+    copied.length = 0;
+    f();
+    await waitFor(() => copied.length, 'the copy');
+    assert.deepEqual(copied, [want]);
+    await waitFor(() => status(panel).textContent === wantStatus, wantStatus);
+  };
+  await copy(() => choose(panel, 'Keys', 'k1', 'Copy public key'), 'ssh-ed25519 AAAAk1 k1', 'Copied the public key of k1');
+  await copy(() => choose(panel, 'Keys', 'k1', 'Copy CA public key'), 'ssh-ed25519 AAAAca', 'Copied the public key of the authority of k1');
+  await copy(() => choose(panel, 'Keys', 'k1', 'Copy cert-authority line'), 'cert-authority,principals="alice" ssh-ed25519 AAAAca',
+    'Copied the cert-authority line of the authority of k1');
+  await copy(() => choose(panel, 'Known hosts', 'ep1', 'Copy public key'), 'ssh-ed25519 AAAAhhh ep1', 'Copied the host key of ep1');
+  await copy(() => choose(panel, 'Certificate authorities', 'ca1', 'Copy public key'), 'ssh-ed25519 AAAAccc ca1', 'Copied the public key of ca1');
+  // Copying runs no command, and the panel stays open.
+  assert.equal(app.calls.length, 0, 'commands');
+  assert.ok(isOpen(panel), 'the panel is closed');
+});
+
+test('copy fails', async t => {
+  fakeClipboard(t, true);
+  const { panel } = setup(t, fullState());
+  choose(panel, 'Keys', 'k1', 'Copy public key');
+  await waitFor(() => status(panel).classList.contains('error'), 'the error');
+  assert.equal(status(panel).textContent, "Can't copy the public key of k1: denied");
 });
 
 test('key commands', async t => {
