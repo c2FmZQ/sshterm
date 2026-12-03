@@ -655,3 +655,43 @@ func TestSettingsDefaults(t *testing.T) {
 		})
 	}
 }
+
+// db wipe removes the theme, and the terminal gets the default colors again.
+func TestThemeResetByWipe(t *testing.T) {
+	cfg := *appConfig
+	// A new database, without the settings of the other tests.
+	cfg.DBName = fmt.Sprintf("sshtermtest-theme-%d", time.Now().UnixNano())
+	a, err := app.New(&cfg)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+	background := func() string {
+		return cfg.Term.Get("options").Get("theme").Get("background").String()
+	}
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "set theme light\n", Expect: prompt},
+	})
+	waitReady(t, a)
+	if got, bg := a.State().Theme, background(); got != "light" || bg != "#e0e0e0" {
+		t.Errorf("Theme = %q, background = %q, want light, #e0e0e0", got, bg)
+	}
+	script(t, []line{
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+	})
+	waitReady(t, a)
+	if got, bg := a.State().Theme, background(); got != "" || bg != "black" {
+		t.Errorf("Theme = %q, background = %q after wipe, want \"\", black", got, bg)
+	}
+	script(t, []line{{Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}

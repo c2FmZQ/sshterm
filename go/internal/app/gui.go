@@ -330,6 +330,9 @@ func (a *App) changeNotifier(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-a.changeCh:
+			if ctx.Err() != nil {
+				return
+			}
 		}
 		a.guiMu.Lock()
 		f := a.onChange
@@ -402,8 +405,8 @@ func (a *App) dataState() GUIState {
 	defer a.cmdMu.Unlock()
 
 	a.refreshDB()
-	// Another tab may have changed the theme.
-	if theme := a.savedTheme(); theme != "" && theme != a.theme {
+	// Another tab may have changed the theme, or `db wipe` removed it.
+	if theme := a.savedTheme(); theme != a.theme {
 		a.setTheme(theme)
 	}
 

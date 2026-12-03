@@ -116,10 +116,11 @@ func (a *App) setTheme(t string) {
 	switch t {
 	case "light":
 		bg, fg = "#e0e0e0", "black"
-	case "dark":
-		bg, fg = "black", "white"
 	case "green":
 		bg, fg = "#003000", "lightgreen"
+	default:
+		// "dark", and no theme: the panel shows dark then.
+		bg, fg = "black", "white"
 	}
 	a.cfg.Term.Get("options").Set("theme", jsutil.NewObject(map[string]any{
 		"background":          bg,

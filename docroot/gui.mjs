@@ -620,22 +620,27 @@ export class GuiPanel {
     });
     this.jumpHostsInput = h('input', { type: 'text', id: newId('jumphosts'), placeholder: 'none', autocomplete: 'off', spellcheck: false, list: this.jumpDatalist.id });
     this.idpInput = h('input', { type: 'text', id: newId('idp'), placeholder: 'none', autocomplete: 'off', spellcheck: false });
+    // The Enter key saves the setting, like the Save button.
+    const setting = (input, name) => h('form', {
+      class: 'inline',
+      onsubmit: e => {
+        e.preventDefault();
+        this.run(args(['set', name], input.value.trim() || 'none'));
+      },
+    },
+      input,
+      h('button', { type: 'submit', class: 'cmd' }, 'Save'),
+    );
     const body = h('div', { class: 'section-body' },
       h('div', { class: 'row' }, h('label', { htmlFor: this.themeSelect.id }, 'Theme'), this.themeSelect),
       h('div', { class: 'row checkbox' }, this.shortcuts, h('label', { htmlFor: this.shortcuts.id }, 'Keyboard shortcuts')),
       h('div', { class: 'row' },
         h('label', { htmlFor: this.jumpHostsInput.id }, 'Default jump hosts'),
-        h('div', { class: 'inline' },
-          this.jumpHostsInput,
-          this.cmdButton('Save', () => this.run(args(['set', 'jump-hosts'], this.jumpHostsInput.value.trim() || 'none'))),
-        ),
+        setting(this.jumpHostsInput, 'jump-hosts'),
       ),
       h('div', { class: 'row' },
         h('label', { htmlFor: this.idpInput.id }, 'Default identity provider'),
-        h('div', { class: 'inline' },
-          this.idpInput,
-          this.cmdButton('Save', () => this.run(args(['set', 'idp'], this.idpInput.value.trim() || 'none'))),
-        ),
+        setting(this.idpInput, 'idp'),
       ),
       h('div', { class: 'actions' },
         this.cmdButton('Clear terminal', () => this.run(['clear'])),

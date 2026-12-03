@@ -416,10 +416,23 @@ func (a *App) Run() error {
 	// State has the data even if a command is running when it is first
 	// called.
 	a.dataState()
-	go a.changeNotifier(ctx)
+	notifierDone := make(chan struct{})
+	go func() {
+		defer close(notifierDone)
+		a.changeNotifier(ctx)
+	}()
+	// The notifier reads the database. It must be gone before the
+	// database is closed.
+	defer func() {
+		cancel()
+		<-notifierDone
+	}()
 	defer a.register()()
 
 	if a.cfg.AutoConnect != nil {
+		// Like a command, the connection changes the data, see dataState.
+		a.cmdMu.Lock()
+		defer a.cmdMu.Unlock()
 		jsutil.TryCatch(
 			func() { // try
 				ctx, cancel := context.WithCancel(ctx)
