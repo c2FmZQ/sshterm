@@ -65,6 +65,7 @@ var (
 	addr         = flag.String("addr", ":8443", "The TCP address to listen to")
 	docRoot      = flag.String("document-root", "", "The document root directory")
 	withChromeDP = flag.String("with-chromedp", "", "The url of the remote debugging port")
+	screenshots  = flag.String("screenshots", "", "Take the screenshots of the README in this directory, instead of running the tests")
 )
 
 func TestMain(m *testing.M) {
@@ -306,6 +307,10 @@ func TestSSHTerm(t *testing.T) {
 	if *withChromeDP == "" {
 		<-ctx.Done()
 		httpServer.Shutdown(ctx)
+		return
+	}
+	if *screenshots != "" {
+		takeScreenshots(t, *screenshots)
 		return
 	}
 

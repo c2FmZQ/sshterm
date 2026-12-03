@@ -318,6 +318,8 @@ For this to work, you only need a configured endpoint for the *first* jump host.
 
 The optional command panel, turned on with `set gui on` (or `"gui": true` in `config.json`), shows the keys, agent, endpoints, known hosts, and certificate authorities, with menus and dialogs to manage them, and a form to start `ssh` and `sftp` connections. Open it with the ☰ button next to the tab buttons, or with `ALT-C` at the `sshterm>` prompt, which also puts the cursor in the connect form. It appears over the terminal, and closes when you click ×, press Escape, or run a command.
 
+![command panel](https://github.com/c2FmZQ/sshterm/blob/main/images/sshterm-gui.png "SSH Term with the command panel")
+
 The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. When a command that the panel started needs more input, e.g. a passphrase, a confirmation, or whether to trust a host key, it asks in a dialog. The questions and answers are also shown in the terminal, except secrets. Commands that you type always ask in the terminal. The panel is disabled while a command or a session is running in the current tab.
 
 ### Command Reference
@@ -465,6 +467,12 @@ The codebase is organized into the following main directories:
         Then, open `http://<hostname>:8443/tests.html` in your browser.
 
     [Watch the video](https://www.youtube.com/watch?v=wwoTMb_pqw8)
+
+3.  **Update the screenshots:**
+    The screenshots in this README, in `images/`, are taken in a headless browser with the current code. Docker is required.
+    ```console
+    ./scripts/update-screenshots.sh
+    ```
 
 ### Submitting Changes
 
