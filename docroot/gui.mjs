@@ -250,6 +250,15 @@ function splitWords(s) {
   return s.split(/[\s,]+/).filter(w => w !== '');
 }
 
+// args appends the positional arguments pos to argv and returns argv. It puts
+// "--" before them only when the first one would otherwise be parsed as a
+// flag: flag parsing stops at the first positional argument.
+function args(argv, ...pos) {
+  if (pos[0]?.startsWith('-')) argv.push('--');
+  argv.push(...pos);
+  return argv;
+}
+
 export class GuiPanel {
   // The panel is shown over the terminal when the toggle button is clicked,
   // and it is hidden when the user closes it or runs a command.
@@ -534,7 +543,7 @@ export class GuiPanel {
       if (this.connectAgent.checked) argv.push('--forward-agent');
       if (this.connectZmodem.checked) argv.push('--zmodem');
     }
-    argv.push('--', user + '@' + host);
+    args(argv, user + '@' + host);
     const command = this.connectCommand.value.trim();
     if (cmd === 'ssh' && command) argv.push(command);
     this.run(argv);
@@ -572,7 +581,7 @@ export class GuiPanel {
         h('label', { htmlFor: this.jumpHostsInput.id }, 'Default jump hosts'),
         h('div', { class: 'inline' },
           this.jumpHostsInput,
-          this.cmdButton('Save', () => this.run(['set', 'jump-hosts', '--', this.jumpHostsInput.value.trim() || 'none'])),
+          this.cmdButton('Save', () => this.run(args(['set', 'jump-hosts'], this.jumpHostsInput.value.trim() || 'none'))),
         ),
       ),
       h('div', { class: 'actions' },
@@ -682,15 +691,15 @@ export class GuiPanel {
         k.certificate && 'cert',
         k.webauthn && 'security key',
       ], [
-        ['Show', () => this.run(['keys', 'show', '--', k.name])],
+        ['Show', () => this.run(args(['keys', 'show'], k.name))],
         k.inAgent
-          ? ['Remove from agent', () => this.run(['agent', 'remove', '--', k.name])]
-          : ['Add to agent', () => this.run(['agent', 'add', '--', k.name])],
-        ['Export public key', () => this.run(['keys', 'export', '--', k.name])],
-        ['Export private key', () => this.run(['keys', 'export', '--private', '--', k.name])],
-        ['Change passphrase', () => this.run(['keys', 'change-pass', '--', k.name])],
-        !k.provider && ['Import certificate', () => this.run(['keys', 'import-cert', '--', k.name])],
-        ['Delete', () => this.run(['keys', 'delete', '--', k.name])],
+          ? ['Remove from agent', () => this.run(args(['agent', 'remove'], k.name))]
+          : ['Add to agent', () => this.run(args(['agent', 'add'], k.name))],
+        ['Export public key', () => this.run(args(['keys', 'export'], k.name))],
+        ['Export private key', () => this.run(args(['keys', 'export', '--private'], k.name))],
+        ['Change passphrase', () => this.run(args(['keys', 'change-pass'], k.name))],
+        !k.provider && ['Import certificate', () => this.run(args(['keys', 'import-cert'], k.name))],
+        ['Delete', () => this.run(args(['keys', 'delete'], k.name))],
       ]));
     }
   }
@@ -727,7 +736,7 @@ export class GuiPanel {
     if (v.type === 'rsa') argv.push('--bits=' + v.rsaBits);
     if (v.type === 'ecdsa-sk' && v.resident) argv.push('--resident');
     if (v.idp) argv.push('--idp=' + v.idp);
-    argv.push('--', v.name);
+    args(argv, v.name);
     this.run(argv);
   }
 
@@ -741,7 +750,7 @@ export class GuiPanel {
         { type: 'message', text: 'The private key file is selected next.' },
       ],
     });
-    if (v) this.run(['keys', 'import', '--', v.name]);
+    if (v) this.run(args(['keys', 'import'], v.name));
   }
 
   async discoverKey() {
@@ -757,7 +766,7 @@ export class GuiPanel {
     if (!v) return;
     const argv = ['keys', 'discover'];
     if (v.idp) argv.push('--idp=' + v.idp);
-    if (v.name) argv.push('--', v.name);
+    if (v.name) args(argv, v.name);
     this.run(argv);
   }
 
@@ -771,7 +780,7 @@ export class GuiPanel {
     }
     for (const k of agent.keys) {
       this.agentList.appendChild(this.item(k.name, [`${k.type} ${k.fingerprint}`], [], [
-        ['Remove', () => this.run(['agent', 'remove', '--', k.name])],
+        ['Remove', () => this.run(args(['agent', 'remove'], k.name))],
       ]));
     }
     this.lockButton.hidden = agent.locked;
@@ -788,7 +797,7 @@ export class GuiPanel {
       submit: 'Add',
       fields: [{ name: 'name', label: 'Key', type: 'select', options: keys.map(k => [k.name, k.name]) }],
     });
-    if (v) this.run(['agent', 'add', '--', v.name]);
+    if (v) this.run(args(['agent', 'add'], v.name));
   }
 
   updateEndpoints(state) {
@@ -801,7 +810,7 @@ export class GuiPanel {
         ['Connect…', () => this.prefillConnect(ep.name)],
         ['Delete', async () => {
           if (await confirmDialog('Delete endpoint', `Delete endpoint ${ep.name}?`, 'Delete', this.theme)) {
-            this.run(['ep', 'delete', '--', ep.name]);
+            this.run(args(['ep', 'delete'], ep.name));
           }
         }],
       ]));
@@ -829,7 +838,7 @@ export class GuiPanel {
     if (!v) return;
     const argv = ['ep', 'add'];
     if (v.hostname) argv.push('--hostname=' + v.hostname);
-    argv.push('--', v.name, v.url);
+    args(argv, v.name, v.url);
     this.run(argv);
   }
 
@@ -843,7 +852,7 @@ export class GuiPanel {
         ['Connect…', () => this.prefillConnect(host.name)],
         ['Delete', async () => {
           if (await confirmDialog('Delete known host', `Delete the host key of ${host.name}?`, 'Delete', this.theme)) {
-            this.run(['hosts', 'delete', '--', host.name]);
+            this.run(args(['hosts', 'delete'], host.name));
           }
         }],
       ]));
@@ -859,7 +868,7 @@ export class GuiPanel {
       this.authoritiesList.appendChild(this.item(ca.name, [ca.fingerprint, 'Hostnames: ' + (ca.hostnames.join(', ') || 'none')], [], [
         ['Add hostnames…', () => this.addAuthorityHostnames(ca)],
         ca.hostnames.length && ['Remove a hostname…', () => this.removeAuthorityHostname(ca)],
-        ['Delete', () => this.run(['ca', 'delete', '--', ca.name])],
+        ['Delete', () => this.run(args(['ca', 'delete'], ca.name))],
       ]));
     }
   }
@@ -875,7 +884,7 @@ export class GuiPanel {
         { type: 'message', text: 'The public key file of the authority is selected next.' },
       ],
     });
-    if (v) this.run(['ca', 'import', '--', v.name, ...splitWords(v.hostnames)]);
+    if (v) this.run(args(['ca', 'import'], v.name, ...splitWords(v.hostnames)));
   }
 
   async addAuthorityHostnames(ca) {
@@ -888,7 +897,7 @@ export class GuiPanel {
       ],
     });
     const hostnames = v ? splitWords(v.hostnames) : [];
-    if (hostnames.length) this.run(['ca', 'add-hostname', '--', ca.name, ...hostnames]);
+    if (hostnames.length) this.run(args(['ca', 'add-hostname'], ca.name, ...hostnames));
   }
 
   async removeAuthorityHostname(ca) {
@@ -899,6 +908,6 @@ export class GuiPanel {
       danger: true,
       fields: [{ name: 'hostname', label: 'Hostname', type: 'select', options: ca.hostnames.map(n => [n, n]) }],
     });
-    if (v) this.run(['ca', 'remove-hostname', '--', ca.name, v.hostname]);
+    if (v) this.run(args(['ca', 'remove-hostname'], ca.name, v.hostname));
   }
 }
