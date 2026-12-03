@@ -45,6 +45,11 @@ type Config struct {
 	// connecting to a target that is not a configured endpoint.
 	JumpHosts string `json:"jumpHosts,omitempty"`
 
+	// IdentityProvider is the URL of the default identity provider of the
+	// new keys, e.g. with "keys generate". Users can change it with "set
+	// idp".
+	IdentityProvider string `json:"identityProvider,omitempty"`
+
 	// Persist, if set, forces database persistence to be on or off and
 	// cannot be changed from the app.
 	Persist *bool `json:"persist,omitempty"`

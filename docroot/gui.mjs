@@ -619,6 +619,7 @@ export class GuiPanel {
       onchange: () => this.run(['set', 'shortcuts', this.shortcuts.checked ? 'on' : 'off']).then(() => this.refresh()),
     });
     this.jumpHostsInput = h('input', { type: 'text', id: newId('jumphosts'), placeholder: 'none', autocomplete: 'off', spellcheck: false, list: this.jumpDatalist.id });
+    this.idpInput = h('input', { type: 'text', id: newId('idp'), placeholder: 'none', autocomplete: 'off', spellcheck: false });
     const body = h('div', { class: 'section-body' },
       h('div', { class: 'row' }, h('label', { htmlFor: this.themeSelect.id }, 'Theme'), this.themeSelect),
       h('div', { class: 'row checkbox' }, this.shortcuts, h('label', { htmlFor: this.shortcuts.id }, 'Keyboard shortcuts')),
@@ -627,6 +628,13 @@ export class GuiPanel {
         h('div', { class: 'inline' },
           this.jumpHostsInput,
           this.cmdButton('Save', () => this.run(args(['set', 'jump-hosts'], this.jumpHostsInput.value.trim() || 'none'))),
+        ),
+      ),
+      h('div', { class: 'row' },
+        h('label', { htmlFor: this.idpInput.id }, 'Default identity provider'),
+        h('div', { class: 'inline' },
+          this.idpInput,
+          this.cmdButton('Save', () => this.run(args(['set', 'idp'], this.idpInput.value.trim() || 'none'))),
         ),
       ),
       h('div', { class: 'actions' },
@@ -682,6 +690,10 @@ export class GuiPanel {
     if (state.jumpHosts !== this.shownJumpHosts) {
       this.shownJumpHosts = state.jumpHosts;
       this.jumpHostsInput.value = state.jumpHosts;
+    }
+    if (state.idp !== this.shownIdp) {
+      this.shownIdp = state.idp;
+      this.idpInput.value = state.idp;
     }
   }
 
@@ -784,7 +796,7 @@ export class GuiPanel {
         { name: 'ecdsaBits', label: 'Bits', type: 'select', value: '256', options: bits.ecdsa, visible: v => v.type === 'ecdsa' },
         { name: 'rsaBits', label: 'Bits', type: 'select', value: '3072', options: bits.rsa, visible: v => v.type === 'rsa' },
         { name: 'resident', label: 'Discoverable (resident) key', type: 'checkbox', visible: v => v.type === 'ecdsa-sk' },
-        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…' },
+        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state.idp },
         { type: 'message', text: 'You will be asked for a passphrase next.' },
       ],
     });
@@ -793,9 +805,18 @@ export class GuiPanel {
     if (v.type === 'ecdsa') argv.push('--bits=' + v.ecdsaBits);
     if (v.type === 'rsa') argv.push('--bits=' + v.rsaBits);
     if (v.type === 'ecdsa-sk' && v.resident) argv.push('--resident');
-    if (v.idp) argv.push('--idp=' + v.idp);
+    argv.push(...this.idpFlag(v.idp));
     args(argv, v.name);
     this.run(argv);
+  }
+
+  // idpFlag returns the --idp flag of a new key with the identity provider
+  // of a dialog, which starts with the default. When the user clears it,
+  // the key has none.
+  idpFlag(idp) {
+    idp = (idp || '').trim();
+    if (idp) return ['--idp=' + idp];
+    return this.state.idp ? ['--idp=none'] : [];
   }
 
   async importKey() {
@@ -818,12 +839,11 @@ export class GuiPanel {
       submit: 'Discover',
       fields: [
         { name: 'name', label: 'Name (optional)' },
-        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…' },
+        { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state.idp },
       ],
     });
     if (!v) return;
-    const argv = ['keys', 'discover'];
-    if (v.idp) argv.push('--idp=' + v.idp);
+    const argv = ['keys', 'discover', ...this.idpFlag(v.idp)];
     if (v.name) args(argv, v.name);
     this.run(argv);
   }

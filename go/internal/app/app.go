@@ -264,7 +264,8 @@ func (a *App) initPresetConfig() error {
 		key, exists := a.data.Keys[k.Name]
 		if !exists {
 			var err error
-			if key, err = a.generateKey(k.Name, "", k.IdentityProvider, k.Type, k.Bits, k.Resident); err != nil {
+			// Like --idp: unset is the default, and "none" is none.
+			if key, err = a.generateKey(k.Name, "", a.keyIDP(k.IdentityProvider), k.Type, k.Bits, k.Resident); err != nil {
 				return fmt.Errorf("generateKeys[%d]: %w", i, err)
 			}
 		}
@@ -900,6 +901,15 @@ func (a *App) autoCompleteWords(args []string) []string {
 				if strings.HasPrefix(v, last) {
 					words = append(words, v)
 				}
+			}
+			return words
+		case "idp":
+			var words []string
+			if strings.HasPrefix("none", last) {
+				words = append(words, "none")
+			}
+			if idp := a.defaultIDP(); idp != "" && strings.HasPrefix(idp, last) {
+				words = append(words, idp)
 			}
 			return words
 		case "jump-hosts":

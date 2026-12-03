@@ -608,11 +608,12 @@ test('panel shows the endpoints, hosts, and authorities', async t => {
 });
 
 test('panel shows the settings and the connect options', async t => {
-  const { panel, setState } = setup(t, fullState({ theme: 'green', persist: true, persistLocked: true, jumpHosts: 'ep2' }));
+  const { panel, setState } = setup(t, fullState({ theme: 'green', persist: true, persistLocked: true, jumpHosts: 'ep2', idp: './cert' }));
   assert.equal(panel.element.querySelector('.version').textContent, 'v1.2.3');
   assert.equal(panel.element.dataset.theme, 'green');
   assert.equal(field(panel, 'Settings', 'Theme').value, 'green');
   assert.equal(field(panel, 'Settings', 'Default jump hosts').value, 'ep2');
+  assert.equal(field(panel, 'Settings', 'Default identity provider').value, './cert');
   const persist = field(panel, 'Database', 'Save data in this browser');
   assert.ok(persist.checked, 'persist');
   // The config sets it.
@@ -651,22 +652,26 @@ test('panel disables the commands while a command runs', async t => {
 });
 
 test('panel keeps what the user is typing', async t => {
-  const { panel, setState } = setup(t, fullState({ jumpHosts: 'ep1' }));
+  const { panel, setState } = setup(t, fullState({ jumpHosts: 'ep1', idp: './cert' }));
   const jumpHosts = field(panel, 'Settings', 'Default jump hosts');
+  const idp = field(panel, 'Settings', 'Default identity provider');
   const key = field(panel, 'Connect', 'Key');
   const user = field(panel, 'Connect', 'User');
   jumpHosts.value = 'ep2, ep';
+  idp.value = 'https://idp';
   key.value = 'k2';
   user.value = 'bob';
 
-  setState(fullState({ jumpHosts: 'ep1', version: 'v2' }));
+  setState(fullState({ jumpHosts: 'ep1', idp: './cert', version: 'v2' }));
   assert.equal(jumpHosts.value, 'ep2, ep');
+  assert.equal(idp.value, 'https://idp');
   assert.equal(key.value, 'k2');
   assert.equal(user.value, 'bob');
 
   // The saved value changed.
-  setState(fullState({ jumpHosts: '', version: 'v2' }));
+  setState(fullState({ jumpHosts: '', idp: '', version: 'v2' }));
   assert.equal(jumpHosts.value, '');
+  assert.equal(idp.value, '');
   // The key was deleted.
   setState(fullState({ keys: [fullState().keys[0]] }));
   assert.equal(key.value, '');
@@ -900,7 +905,7 @@ test('key commands', async t => {
 });
 
 test('generate a key', async t => {
-  const { panel, app } = setup(t);
+  const { panel, app, setState } = setup(t);
   const keys = section(panel, 'Keys');
   // values is a list of [field, value], filled in order.
   const generate = async (values, want) => {
@@ -920,9 +925,22 @@ test('generate a key', async t => {
   await generate([['name', 'k6'], ['type', 'ecdsa'], ['ecdsaBits', '384'], ['resident', true], ['type', 'ed25519']],
     ['keys', 'generate', '--type=ed25519', 'k6']);
 
+  // The dialog starts with the default identity provider.
+  setState(state({ idp: './cert' }));
+  button(keys, 'Generate…').click();
+  let d = await openDialog();
+  assert.equal(input(d, 'idp').value, './cert');
+  cancel(d);
+  await sleep(50);
+  await generate([['name', 'k7']], ['keys', 'generate', '--type=ed25519', '--idp=./cert', 'k7']);
+  await generate([['name', 'k8'], ['idp', 'https://other']], ['keys', 'generate', '--type=ed25519', '--idp=https://other', 'k8']);
+  // Without the default.
+  await generate([['name', 'k9'], ['idp', ' ']], ['keys', 'generate', '--type=ed25519', '--idp=none', 'k9']);
+  setState(state());
+
   // The fields of the type.
   button(keys, 'Generate…').click();
-  const d = await openDialog();
+  d = await openDialog();
   const shown = () => [...d.querySelectorAll('.row')].filter(r => !r.hidden).map(r => r.querySelector('label').textContent);
   assert.deepEqual(shown(), ['Name', 'Type', 'Identity provider URL (optional)']);
   fill(d, 'type', 'rsa');
@@ -935,7 +953,7 @@ test('generate a key', async t => {
 });
 
 test('import and discover keys', async t => {
-  const { panel, app } = setup(t);
+  const { panel, app, setState } = setup(t);
   const keys = section(panel, 'Keys');
   button(keys, 'Import…').click();
   let d = await openDialog();
@@ -952,11 +970,22 @@ test('import and discover keys', async t => {
   fill(d, 'idp', 'https://idp.example.com');
   await expectRun(app, () => button(d, 'Discover').click(), ['keys', 'discover', '--idp=https://idp.example.com', 'found']);
 
+  // The dialog starts with the default identity provider.
+  setState(state({ idp: './cert' }));
+  button(keys, 'Discover…').click();
+  d = await openDialog();
+  assert.equal(input(d, 'idp').value, './cert');
+  await expectRun(app, () => button(d, 'Discover').click(), ['keys', 'discover', '--idp=./cert']);
+  button(keys, 'Discover…').click();
+  d = await openDialog();
+  fill(d, 'idp', '');
+  await expectRun(app, () => button(d, 'Discover').click(), ['keys', 'discover', '--idp=none']);
+
   // Canceled.
   button(keys, 'Import…').click();
   cancel(await openDialog());
   await sleep(50);
-  assert.equal(app.calls.length, 3);
+  assert.equal(app.calls.length, 5);
 });
 
 test('agent commands', async t => {
@@ -1080,10 +1109,19 @@ test('database and settings commands', async t => {
   await expectRun(app, () => shortcuts.dispatchEvent(new Event('change')), ['set', 'shortcuts', 'on']);
 
   const jumpHosts = field(panel, 'Settings', 'Default jump hosts');
+  const saveJumpHosts = button(jumpHosts.parentElement, 'Save');
   jumpHosts.value = ' ep1,ep2 ';
-  await expectRun(app, () => button(settings, 'Save').click(), ['set', 'jump-hosts', 'ep1,ep2']);
+  await expectRun(app, () => saveJumpHosts.click(), ['set', 'jump-hosts', 'ep1,ep2']);
   jumpHosts.value = ' ';
-  await expectRun(app, () => button(settings, 'Save').click(), ['set', 'jump-hosts', 'none']);
+  await expectRun(app, () => saveJumpHosts.click(), ['set', 'jump-hosts', 'none']);
+
+  const idp = field(panel, 'Settings', 'Default identity provider');
+  const saveIdp = button(idp.parentElement, 'Save');
+  assert.ok(saveIdp !== saveJumpHosts, 'the same Save button');
+  idp.value = ' https://idp.example.com/cert ';
+  await expectRun(app, () => saveIdp.click(), ['set', 'idp', 'https://idp.example.com/cert']);
+  idp.value = '';
+  await expectRun(app, () => saveIdp.click(), ['set', 'idp', 'none']);
 
   for (const [label, want] of [
     ['Clear terminal', ['clear']],

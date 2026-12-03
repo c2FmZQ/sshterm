@@ -27,7 +27,10 @@ package app
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/urfave/cli/v2"
 
@@ -44,6 +47,45 @@ func (a *App) defaultJumpHosts() string {
 		return ""
 	}
 	return jh
+}
+
+// defaultIDP returns the URL of the default identity provider of the new
+// keys, or "" if there is none. The user's setting comes first, then the
+// config's.
+func (a *App) defaultIDP() string {
+	idp := a.cfg.IdentityProvider
+	if v, ok := a.data.Params["idp"].(string); ok {
+		idp = v
+	}
+	idp = strings.TrimSpace(idp)
+	if strings.EqualFold(idp, "none") {
+		return ""
+	}
+	return idp
+}
+
+// keyIDP returns the identity provider of a new key, from the value of an
+// --idp flag: the default when it is empty, and none with "none".
+func (a *App) keyIDP(idp string) string {
+	idp = strings.TrimSpace(idp)
+	if idp == "" {
+		return a.defaultIDP()
+	}
+	if strings.EqualFold(idp, "none") {
+		return ""
+	}
+	return idp
+}
+
+// checkIDP returns an error if idp isn't a valid URL.
+func checkIDP(idp string) error {
+	if strings.ContainsFunc(idp, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return errors.New("invalid identity provider: the URL has spaces or control characters")
+	}
+	if _, err := url.Parse(idp); err != nil {
+		return fmt.Errorf("invalid identity provider: %w", err)
+	}
+	return nil
 }
 
 // shortcutsEnabled returns whether the keyboard shortcuts are on: the ones
@@ -94,7 +136,7 @@ func (a *App) setCommand() *cli.App {
 	ret := &cli.App{
 		Name:            "set",
 		Usage:           "Set parameters",
-		UsageText:       "set <gui|jump-hosts|shortcuts|theme>",
+		UsageText:       "set <gui|idp|jump-hosts|shortcuts|theme>",
 		Description:     "The set command is used to change app parameters.",
 		HideHelpCommand: true,
 		Commands: []*cli.Command{
@@ -132,6 +174,40 @@ func (a *App) setCommand() *cli.App {
 						a.term.Printf("GUI is on\n")
 					} else {
 						a.term.Printf("GUI is off\n")
+					}
+					return nil
+				},
+			},
+			{
+				Name:      "idp",
+				Usage:     "Set or show the default identity provider.",
+				UsageText: "set idp [<url>|none]",
+				Description: "The default identity provider is used by \"keys generate\" and\n" +
+					"\"keys discover\" when --idp isn't set, and by the generateKeys of\n" +
+					"config.json without an identityProvider. Each key keeps the identity\n" +
+					"provider that it was created with: changing the default doesn't change\n" +
+					"the existing keys.",
+				Action: func(ctx *cli.Context) error {
+					if ctx.Args().Len() > 1 {
+						cli.ShowSubcommandHelp(ctx)
+						return nil
+					}
+					if ctx.Args().Len() == 1 {
+						v := strings.TrimSpace(ctx.Args().Get(0))
+						if strings.EqualFold(v, "none") {
+							v = ""
+						} else if err := checkIDP(v); err != nil {
+							return err
+						}
+						a.data.Params["idp"] = v
+						if err := a.saveParams(true); err != nil {
+							return err
+						}
+					}
+					if idp := a.defaultIDP(); idp != "" {
+						a.term.Printf("Default identity provider: %s\n", idp)
+					} else {
+						a.term.Printf("Default identity provider: <none>\n")
 					}
 					return nil
 				},

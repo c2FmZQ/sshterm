@@ -75,7 +75,10 @@ type GUIState struct {
 	PersistLocked bool   `json:"persistLocked"`
 	Theme         string `json:"theme"`
 	// JumpHosts is the default jump hosts, or empty if there are none.
-	JumpHosts   string         `json:"jumpHosts"`
+	JumpHosts string `json:"jumpHosts"`
+	// IDP is the URL of the default identity provider of the new keys, or
+	// empty if there is none.
+	IDP         string         `json:"idp"`
 	Keys        []GUIKey       `json:"keys"`
 	Endpoints   []GUIEndpoint  `json:"endpoints"`
 	Hosts       []GUIHost      `json:"hosts"`
@@ -375,6 +378,7 @@ func (a *App) State() GUIState {
 		PersistLocked: a.cfg.Persist != nil,
 		Theme:         a.savedTheme(),
 		JumpHosts:     a.defaultJumpHosts(),
+		IDP:           a.defaultIDP(),
 		Keys:          []GUIKey{},
 		Endpoints:     []GUIEndpoint{},
 		Hosts:         []GUIHost{},

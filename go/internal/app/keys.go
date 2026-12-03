@@ -156,7 +156,7 @@ func (a *App) keysCommand() *cli.App {
 					},
 					&cli.StringFlag{
 						Name:  "idp",
-						Usage: "The URL of the identity provider to use.",
+						Usage: "The URL of the identity provider to use, or none. The default is set with \"set idp\".",
 					},
 					&cli.BoolFlag{
 						Name:    "resident",
@@ -170,6 +170,12 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					idp := a.keyIDP(ctx.String("idp"))
+					if idp != "" {
+						if err := checkIDP(idp); err != nil {
+							return err
+						}
+					}
 					if _, exists := a.data.Keys[name]; exists {
 						if !a.term.Confirm(fmt.Sprintf("Key %q already exists. Overwrite?", name), false) {
 							return errors.New("aborted")
@@ -187,25 +193,28 @@ func (a *App) keysCommand() *cli.App {
 						return fmt.Errorf("passphrase doesn't match")
 					}
 
-					if _, err := a.generateKey(name, passphrase, ctx.String("idp"), ctx.String("type"), ctx.Int("bits"), ctx.Bool("resident")); err != nil {
+					if _, err := a.generateKey(name, passphrase, idp, ctx.String("type"), ctx.Int("bits"), ctx.Bool("resident")); err != nil {
 						return err
 					}
 					if err := a.saveKeys(true); err != nil {
 						return err
 					}
 					a.term.Printf("New key %q added\n", name)
+					if idp != "" {
+						a.term.Printf("Identity provider: %s\n", idp)
+					}
 					return nil
 				},
 			},
 			{
 				Name:        "discover",
 				Usage:       "Discover a resident key from a security key",
-				UsageText:   "keys discover [--idp <url>] [<name>]",
+				UsageText:   "keys discover [--idp <url>|none] [<name>]",
 				Description: "The discover command imports a resident (discoverable) credential from a\nsecurity key. The key is touched twice: once to select the credential, once\nto recover its public key.",
 				Flags: []cli.Flag{
 					&cli.StringFlag{
 						Name:  "idp",
-						Usage: "The URL of the identity provider to use.",
+						Usage: "The URL of the identity provider to use, or none. The default is set with \"set idp\".",
 					},
 				},
 				Action: func(ctx *cli.Context) error {
@@ -214,6 +223,13 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					name := ctx.Args().Get(0)
+					// Checked before the security key is touched.
+					idp := a.keyIDP(ctx.String("idp"))
+					if idp != "" {
+						if err := checkIDP(idp); err != nil {
+							return err
+						}
+					}
 
 					sk, discoveredName, err := webauthnsk.Discover(func(msg string) {
 						a.term.Print(msg)
@@ -268,7 +284,7 @@ func (a *App) keysCommand() *cli.App {
 						Name:     name,
 						Public:   sshPub.Marshal(),
 						Private:  pem.EncodeToMemory(privPEM),
-						Provider: ctx.String("idp"),
+						Provider: idp,
 					}
 					globalAgent.(*keyRing).ForceRemoveByName(name)
 					a.data.Keys[name] = k
@@ -276,6 +292,9 @@ func (a *App) keysCommand() *cli.App {
 						return err
 					}
 					a.term.Printf("Discovered key %q added\n", name)
+					if idp != "" {
+						a.term.Printf("Identity provider: %s\n", idp)
+					}
 					pub, err := k.sshPublicKey()
 					if err == nil {
 						m := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))

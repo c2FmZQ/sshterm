@@ -185,6 +185,7 @@ Here is an example with explanations of the fields:
 	"theme": "dark",
 	"gui": true,
 	"shortcuts": true,
+	"identityProvider": "./cert",
 	"certificateAuthorities": [{
 		"name": "my_ca_example_com",
 		"publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOO4jC9AcVsCOfapTGboTKOuMbil0Z8jKnt3pb3M8eqi",
@@ -221,6 +222,7 @@ Here is an example with explanations of the fields:
 *   `gui`: Whether the graphical command panel is on by default (defaults to `true`). Users can still change it with `set gui`.
 *   `shortcuts`: Whether the keyboard shortcuts are on by default (defaults to `true`). Users can still change it with `set shortcuts`.
 *   `jumpHosts`: Default comma-separated jump host(s) used when connecting to a target that does not match any configured endpoint.
+*   `identityProvider`: The URL of the default identity provider of the new keys, used by `keys generate` and `keys discover` without `--idp`, and by `generateKeys` without `identityProvider`. Users can still change it with `set idp`. Each key keeps the identity provider that it was created with.
 *   `certificateAuthorities`: Specifies trusted Certificate Authorities for verifying host certificates.
     *   `name`: A unique name for the CA.
     *   `publicKey`: The public key of the CA in `authorized_keys` format.
@@ -236,7 +238,7 @@ Here is an example with explanations of the fields:
     *   `name`: The name to give the new key.
     *   `type`: The key type (e.g., `ecdsa`, `ecdsa-sk`, `ed25519`, `rsa`).
     *   `bits`: Optional key size in bits.
-    *   `identityProvider`: If specified, the application will send a request to this URL to get the newly generated public key signed, creating a certificate.
+    *   `identityProvider`: If specified, the application will send a request to this URL to get the newly generated public key signed, creating a certificate. If unset, the default identity provider is used, see `identityProvider` above. Use `"none"` for a key without an identity provider.
     *   `addToAgent`: If `true`, the new key will be automatically added to the in-memory agent.
     *   `resident`: If `true`, request a discoverable (resident) credential on the security key. Only valid with type `ecdsa-sk`.
 *   `autoConnect`: Automatically connect to a specified host on startup.
@@ -374,10 +376,10 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 *   `keys generate [options] <name>` - Generates a new key.
     *   `-t, --type <type>`: The type of key to generate (`ecdsa`, `ecdsa-sk`, `ed25519`, `rsa`).
     *   `-b, --bits <bits>`: The key size in bits.
-    *   `--idp <url>`: The URL of the identity provider to use.
+    *   `--idp <url>|none`: The URL of the identity provider to use, or `none`. The default is set with `set idp`.
     *   `-r, --resident`: Request a discoverable (resident) key on the security key. Only valid with `--type ecdsa-sk`.
 *   `keys discover [options] [<name>]` - Imports a discoverable (resident) key from a security key. The key is touched twice: once to select the credential, once to recover its public key. If `<name>` is omitted, the name stored on the security key is offered as the default.
-    *   `--idp <url>`: The URL of the identity provider to use.
+    *   `--idp <url>|none`: The URL of the identity provider to use, or `none`. The default is set with `set idp`.
 *   `keys delete <name>` - Deletes a key.
 *   `keys show <name>` - Shows a key's public part and certificate details.
 *   `keys change-pass <name>` - Changes a key's passphrase.
@@ -439,6 +441,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 #### Terminal and Application
 
 *   `set gui [on|off|toggle]` - Shows or hides the graphical command panel (also `ALT-G`).
+*   `set idp [<url>|none]` - Sets or shows the default identity provider of the new keys. Changing it doesn't change the existing keys.
 *   `set jump-hosts [<jump-hosts>|none]` - Sets or shows the default jump hosts.
 *   `set shortcuts [on|off|toggle]` - Turns the keyboard shortcuts on or off.
 *   `set theme <light|dark|green>` - Sets the color theme.

@@ -127,6 +127,7 @@ export function state(overrides = {}) {
     theme: 'dark',
     shortcuts: true,
     jumpHosts: '',
+    idp: '',
     keys: [],
     endpoints: [],
     hosts: [],

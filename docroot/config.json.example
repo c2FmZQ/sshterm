@@ -3,6 +3,7 @@
 	"theme": "dark",
 	"gui": true,
 	"shortcuts": true,
+	"identityProvider": "./cert",
 	"certificateAuthorities": [{
 		"name": "my_ca_example_com",
 		"publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOO4jC9AcVsCOfapTGboTKOuMbil0Z8jKnt3pb3M8eqi",
@@ -10,7 +11,7 @@
 	}],
 	"endpoints": [{
 		"name": "myserver.example.com",
-		"url": "./websocket",
+		"url": "./websocket"
 	}],
 	"hosts": [{
 		"name": "myserver.example.com",
