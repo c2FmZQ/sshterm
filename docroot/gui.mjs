@@ -325,6 +325,17 @@ export class GuiPanel {
     }
   }
 
+  // openConnect opens the panel with the focus on the first field of the
+  // connect form. It is called by the keyboard shortcut of the panel. It does
+  // nothing while the panel is off.
+  openConnect() {
+    if (!this.state?.gui) return;
+    this.setOpen(true);
+    this.connectSection.open = true;
+    this.content.scrollTop = 0;
+    this.connectUser.focus();
+  }
+
   updateVisibility() {
     const state = this.state;
     // Until the tab reports its state, the panel is hidden.

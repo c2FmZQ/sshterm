@@ -508,6 +508,28 @@ test('panel is opened and closed by the user', async t => {
   assert.equal(screen.term.focused, 3, 'term focus');
 });
 
+test('panel is opened by its keyboard shortcut', async t => {
+  const { panel, setState } = setup(t);
+  // The focus goes to the first field of the connect form, even when the
+  // form is collapsed.
+  section(panel, 'Connect').open = false;
+  panel.openConnect();
+  assert.ok(isOpen(panel), 'open');
+  assert.ok(section(panel, 'Connect').open, 'the connect form is collapsed');
+  assert.equal(document.activeElement, field(panel, 'Connect', 'User'), 'focus');
+
+  // Also when the panel is already open.
+  panel.closeButton.focus();
+  panel.openConnect();
+  assert.ok(isOpen(panel), 'open');
+  assert.equal(document.activeElement, field(panel, 'Connect', 'User'), 'focus');
+
+  // Not while the panel is off.
+  setState(state({ gui: false }));
+  panel.openConnect();
+  assert.ok(!isOpen(panel), 'open while off');
+});
+
 // --- rendering ---
 
 test('panel shows the keys', async t => {

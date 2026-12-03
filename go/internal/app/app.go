@@ -172,11 +172,13 @@ type App struct {
 	cmdMu sync.Mutex
 	// guiMu protects execReq, the command that Exec is waiting for,
 	// guiPrompt, which answers the prompts of the commands that Exec runs,
-	// and onChange, which is notified when the state changes.
+	// onChange, which is notified when the state changes, and onOpenGUI,
+	// which opens the panel.
 	guiMu     sync.Mutex
 	execReq   *execRequest
 	guiPrompt GUIPromptHandler
 	onChange  func(GUIState)
+	onOpenGUI func()
 	changeCh  chan struct{}
 }
 
@@ -433,14 +435,15 @@ func (a *App) Run() error {
 	}
 
 	shortcuts := map[string]shortcut{
-		"\x12":     {"reload\r", "CTRL-R"},
-		"\x0c":     {"clear\r", "CTRL-L"},
-		"\x1bh":    {"help shortcuts\r", "ALT-H"},
-		"\x1bp":    {"db persist toggle\r", "ALT-P"},
-		"\x1bb":    {"db restore\r", "ALT-B"},
-		"\x1b\x02": {"db backup\r", "CTRL-ALT-B"},
-		"\x1b\x17": {"db wipe\r", "CTRL-ALT-W"},
-		"\x1bg":    {"set gui toggle\r", "ALT-G"},
+		"\x12":     {cmd: "reload\r", desc: "CTRL-R"},
+		"\x0c":     {cmd: "clear\r", desc: "CTRL-L"},
+		"\x1bh":    {cmd: "help shortcuts\r", desc: "ALT-H"},
+		"\x1bp":    {cmd: "db persist toggle\r", desc: "ALT-P"},
+		"\x1bb":    {cmd: "db restore\r", desc: "ALT-B"},
+		"\x1b\x02": {cmd: "db backup\r", desc: "CTRL-ALT-B"},
+		"\x1b\x17": {cmd: "db wipe\r", desc: "CTRL-ALT-W"},
+		"\x1bg":    {cmd: "set gui toggle\r", desc: "ALT-G"},
+		"\x1bc":    {cmd: "(open the command panel)", desc: "ALT-C", run: a.openGUI},
 	}
 	done := t.OnData(func(k string) any {
 		if a.inShell.Load() || !a.atPrompt.Load() {
@@ -451,6 +454,10 @@ func (a *App) Run() error {
 			return nil
 		}
 		if v, exists := shortcuts[k]; exists {
+			if v.run != nil {
+				v.run()
+				return ""
+			}
 			return v.cmd
 		}
 		return nil
@@ -500,6 +507,9 @@ var errExit = errors.New("exit")
 
 type shortcut struct {
 	cmd, desc string
+	// run, if set, is called instead of typing cmd. cmd then describes
+	// what run does.
+	run func()
 }
 
 // runCommandLine runs one command line typed at the command prompt. The

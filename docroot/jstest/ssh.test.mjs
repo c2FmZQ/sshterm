@@ -77,6 +77,10 @@ function fakeApps(t, { bridge = true, fail = false, startError = null } = {}) {
         app.prompt = cb;
         return () => app.unsubscribed++;
       };
+      app.onOpen = cb => {
+        app.open = cb;
+        return () => app.unsubscribed++;
+      };
     }
     apps.push(app);
     if (fail) app.fail(new Error('wasm crashed'));
@@ -197,6 +201,24 @@ test('TabManager shows the prompts over the tab of the command', async t => {
   assert.equal(await p, 'bob');
 });
 
+test('TabManager opens the panel with the shortcut of the selected tab', async t => {
+  const apps = fakeApps(t);
+  const { tm } = tabs(t, apps);
+  await waitFor(() => apps[0]?.open, 'the open handler');
+  button(tm.buttons, '➕').click();
+  await waitFor(() => apps[1]?.open, 'the second open handler');
+  for (const app of apps) app.change(state());
+  assert.ok(tm.gui.element.hidden, 'panel');
+
+  // A tab that is not selected can't open the panel.
+  apps[0].open();
+  assert.ok(tm.gui.element.hidden, 'opened by tab 1');
+
+  apps[1].open();
+  assert.ok(!tm.gui.element.hidden, 'not opened by tab 2');
+  assert.equal(document.activeElement, tm.gui.connectUser, 'focus');
+});
+
 test('TabManager closes the tab when the app exits', async t => {
   const apps = fakeApps(t);
   const { tm, parent } = tabs(t, apps);
@@ -211,7 +233,7 @@ test('TabManager closes the tab when the app exits', async t => {
   // A tab that is not selected.
   apps[2].finish('exited');
   await waitFor(() => !tm.screens['button-3'], 'tab 3 closed');
-  assert.equal(apps[2].unsubscribed, 2, 'the listeners were not removed');
+  assert.equal(apps[2].unsubscribed, 3, 'the listeners were not removed');
   assert.deepEqual(tabLabels(tm), ['1', '2', '➕', 'gui']);
   assert.equal(parent.querySelector('#screen-3'), null, 'the terminal was not removed');
   assert.deepEqual(selected(tm), ['button-2']);
@@ -264,7 +286,7 @@ for (const [name, opts] of [
     // The panel doesn't use the app.
     assert.equal(tm.screens['button-1'].app, undefined, 'app');
     assert.ok(tm.gui.toggleButton.hidden, 'toggle');
-    if (opts.fail) assert.equal(apps[0].unsubscribed, 2, 'the listeners were not removed');
+    if (opts.fail) assert.equal(apps[0].unsubscribed, 3, 'the listeners were not removed');
 
     // The other tabs still work.
     button(tm.buttons, '➕').click();
@@ -417,9 +439,21 @@ test('the panel runs commands in the real app', async t => {
   assert.ok(termText(term).includes('keys show nosuchkey'), 'the command is not in the terminal');
   await waitFor(() => screen.state.ready, 'ready');
 
+  // The keyboard shortcut opens the panel, with the focus on the user.
+  gui.setOpen(false);
+  term.input('\x1bc', true);
+  await waitFor(() => !gui.element.hidden, 'the panel opened by ALT-C');
+  assert.equal(document.activeElement, gui.connectUser, 'focus');
+
   button(section('Settings'), 'Turn off panel').click();
   await waitFor(() => gui.toggleButton.hidden, 'the panel is off');
   assert.ok(gui.element.hidden, 'panel');
+  // While the panel is off, the state doesn't say when the app is ready.
+  await waitFor(() => gui.status.textContent === 'Done: set gui off', 'the command to finish');
+  await sleep(100);
+  term.input('\x1bc', true);
+  await sleep(100);
+  assert.ok(gui.element.hidden, 'the panel opened by ALT-C while off');
 
   apps[0].close();
   await waitFor(() => !tm.screens['button-1'], 'the tab is closed');

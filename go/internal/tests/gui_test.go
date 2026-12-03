@@ -406,3 +406,58 @@ func script1(t *testing.T, re string) string {
 	script(t, []line{{Expect: re, Do: func(m []string) { out = m[0] }}})
 	return out
 }
+
+// The keyboard shortcut of the panel calls the open handler, but only at the
+// command prompt.
+func TestGUIOpenShortcut(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	opened := make(chan struct{}, 10)
+	a.SetGUIOpenHandler(func() { opened <- struct{}{} })
+	defer a.SetGUIOpenHandler(nil)
+	// The key must be sent in one piece, as the browser does.
+	pressAltC := func() { appConfig.Term.Call("input", "\x1bc", true) }
+	wantOpened := func(want bool) {
+		t.Helper()
+		select {
+		case <-opened:
+			if !want {
+				t.Error("The open handler was called")
+			}
+		case <-time.After(500 * time.Millisecond):
+			if want {
+				t.Error("The open handler was not called")
+			}
+		}
+	}
+
+	script(t, []line{{Expect: prompt}})
+	waitReady(t, a)
+	pressAltC()
+	wantOpened(true)
+	script(t, []line{{Type: "help shortcuts\n", Expect: `(?s)help shortcuts\r\n.*\(open the command panel\) +- ALT-C\r\n.*` + prompt}})
+
+	// Not while a command runs.
+	script(t, []line{{Type: "db wipe\n", Expect: `Continue\?`}})
+	pressAltC()
+	wantOpened(false)
+	script(t, []line{{Type: "n\n", Expect: prompt}})
+
+	// Not after the handler is removed.
+	a.SetGUIOpenHandler(nil)
+	pressAltC()
+	wantOpened(false)
+
+	script(t, []line{{Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}

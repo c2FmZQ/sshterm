@@ -198,6 +198,31 @@ func (a *App) guiPromptHandler() GUIPromptHandler {
 	return a.guiPrompt
 }
 
+// SetGUIOpenHandler sets f to be called when the user asks to open the
+// graphical panel with its keyboard shortcut. A nil f removes the handler.
+func (a *App) SetGUIOpenHandler(f func()) {
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
+	a.onOpenGUI = f
+}
+
+// openGUI asks the graphical panel to open. The panel ignores it while it is
+// off.
+func (a *App) openGUI() {
+	a.guiMu.Lock()
+	f := a.onOpenGUI
+	a.guiMu.Unlock()
+	if f == nil {
+		return
+	}
+	// The handler may call javascript, which may throw. It runs after the
+	// key event, outside of the terminal's input handler.
+	go jsutil.TryCatch(
+		f,
+		func(err any) { fmt.Fprintf(os.Stderr, "open handler: %v\n", err) },
+	)
+}
+
 // takeExecRequest is called by the command loop after it reads line. It
 // returns the pending Exec request if line is the request's command.
 func (a *App) takeExecRequest(line string, readErr error) *execRequest {
@@ -413,6 +438,9 @@ func (a *App) State() GUIState {
 //     is an AbortSignal that is aborted when the command is canceled, e.g.
 //     when the tab is closed: cb should then stop asking. onPrompt returns a
 //     function that unregisters cb.
+//   - onOpen(cb): calls cb() when the user presses the keyboard shortcut that
+//     opens the panel, see SetGUIOpenHandler. It returns a function that
+//     unregisters cb.
 //
 // release releases the functions. They must not be called after that.
 func (a *App) GUIBridge() (funcs map[string]any, release func()) {
@@ -496,15 +524,24 @@ func (a *App) GUIBridge() (funcs map[string]any, release func()) {
 			return jsPrompt(ctx, cb, req)
 		})
 	})
+	onOpen := register("onOpen", func(cb js.Value) {
+		if cb.IsNull() {
+			a.SetGUIOpenHandler(nil)
+			return
+		}
+		a.SetGUIOpenHandler(func() { cb.Invoke() })
+	})
 	funcs = map[string]any{
 		"exec":     exec,
 		"onChange": onChange,
 		"onPrompt": onPrompt,
+		"onOpen":   onOpen,
 	}
 	release = func() {
 		exec.Release()
 		onChange.Release()
 		onPrompt.Release()
+		onOpen.Release()
 	}
 	return funcs, release
 }

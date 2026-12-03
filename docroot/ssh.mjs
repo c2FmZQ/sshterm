@@ -280,6 +280,7 @@ export class TabManager {
       const screen = this.screens[b.id];
       screen.unsubscribe?.();
       screen.unsubscribePrompt?.();
+      screen.unsubscribeOpen?.();
       // The panel can't use the app anymore.
       delete screen.app;
       delete screen.state;
@@ -313,12 +314,18 @@ export class TabManager {
         if (!screen.selected) this.selectScreen(b.id);
         return this.gui.prompt(req, signal);
       });
+      // The keyboard shortcut of the panel. Only the selected tab gets the
+      // keys.
+      screen.unsubscribeOpen = app.onOpen(() => {
+        if (screen.selected) this.gui.openConnect();
+      });
     }
 
     app.done
       .then(done => {
         this.screens[b.id].unsubscribe?.();
         this.screens[b.id].unsubscribePrompt?.();
+        this.screens[b.id].unsubscribeOpen?.();
         terminalManager.cleanup(done);
         if (isTest()) return;
         const wasSelected = this.screens[b.id].selected;
