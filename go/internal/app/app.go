@@ -180,6 +180,9 @@ type App struct {
 	onChange  func(GUIState)
 	onOpenGUI func()
 	changeCh  chan struct{}
+
+	// theme is the color theme of the terminal, see setTheme.
+	theme string
 }
 
 type appData struct {
@@ -396,9 +399,7 @@ func (a *App) Run() error {
 	if err := a.initPresetConfig(); err != nil {
 		t.Errorf("%v", err)
 	}
-	if theme, ok := a.data.Params["theme"].(string); ok {
-		a.setTheme(theme)
-	} else if theme := a.cfg.Theme; theme != "" {
+	if theme := a.savedTheme(); theme != "" {
 		a.setTheme(theme)
 	}
 	defer func() {
@@ -508,9 +509,9 @@ var errExit = errors.New("exit")
 // tabShortcuts are the shortcuts of the tabs. The page handles them, see
 // TabManager in docroot/ssh.mjs. They are only listed here.
 var tabShortcuts = []shortcut{
-	{cmd: "(new tab)", desc: "ALT-+ or ALT-="},
-	{cmd: "(next tab)", desc: "ALT-SHIFT-RIGHT"},
-	{cmd: "(previous tab)", desc: "ALT-SHIFT-LEFT"},
+	{cmd: "(new tab)", desc: "CTRL-SHIFT-ENTER"},
+	{cmd: "(next tab)", desc: "CTRL-SHIFT-]"},
+	{cmd: "(previous tab)", desc: "CTRL-SHIFT-["},
 }
 
 type shortcut struct {

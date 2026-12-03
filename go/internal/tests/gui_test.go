@@ -507,7 +507,7 @@ func TestShortcutsSetting(t *testing.T) {
 	waitShortcuts(true)
 	pressAltH()
 	script(t, []line{{Expect: `(?s)Available shortcuts at the command prompt:.*ALT-H.*` +
-		`Available shortcuts in the tabs, also during SSH sessions:\r\n.*\(new tab\) +- ALT-\+ or ALT-=.*` + prompt}})
+		`Available shortcuts in the tabs, also during SSH sessions:\r\n.*\(new tab\) +- CTRL-SHIFT-ENTER.*` + prompt}})
 
 	script(t, []line{{Type: "set shortcuts off\n", Expect: "Shortcuts are off\r\n.*" + prompt}})
 	waitShortcuts(false)

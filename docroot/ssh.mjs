@@ -169,15 +169,19 @@ class TerminalManager {
 
 // tabShortcut returns the action of the keyboard shortcut of the tabs that
 // the key event e is, 'new', 'next', or 'previous', or null if it isn't one:
-// ALT-+ or ALT-= opens a new tab, ALT-SHIFT-RIGHT and ALT-SHIFT-LEFT select the
+// CTRL-SHIFT-ENTER opens a new tab, CTRL-SHIFT-] and CTRL-SHIFT-[ select the
 // next and previous tabs. The app lists them in "help shortcuts".
+//
+// The terminal sends nothing for CTRL-SHIFT-[ and CTRL-SHIFT-], and the same
+// as ENTER for CTRL-SHIFT-ENTER, so the shortcuts don't take anything away
+// from the applications in the terminal. The brackets are matched by their
+// position, which is the same on all the keyboard layouts. ALTGR, which is
+// CTRL-ALT on Windows, isn't a shortcut.
 export function tabShortcut(e) {
-  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
-  if (e.shiftKey && e.key === 'ArrowRight') return 'next';
-  if (e.shiftKey && e.key === 'ArrowLeft') return 'previous';
-  // The code is the key's position, for the keyboards where ALT changes
-  // e.key, e.g. the Option key of a Mac.
-  if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') return 'new';
+  if (!e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey) return null;
+  if (e.key === 'Enter') return 'new';
+  if (e.code === 'BracketRight') return 'next';
+  if (e.code === 'BracketLeft') return 'previous';
   return null;
 }
 
@@ -223,8 +227,6 @@ export class TabManager {
       // Holding the keys doesn't open more tabs.
       if (!e.repeat) this.addScreen();
     } else {
-      // With one tab, the keys go to the terminal.
-      if (ids.length < 2) return;
       const i = ids.findIndex(id => this.screens[id].selected);
       const step = action === 'next' ? 1 : -1;
       this.selectScreen(ids[(i + step + ids.length) % ids.length]);
@@ -236,7 +238,7 @@ export class TabManager {
   // updateHints shows the shortcuts in the tooltips, when they are on.
   updateHints() {
     if (!this.addButton) return;
-    this.addButton.title = this.shortcutsEnabled() ? 'New tab (Alt+=)' : 'New tab';
+    this.addButton.title = this.shortcutsEnabled() ? 'New tab (Ctrl+Shift+Enter)' : 'New tab';
   }
 
   async init() {
@@ -333,6 +335,8 @@ export class TabManager {
     const fail = err => {
       console.log('SSH ERROR', err);
       const screen = this.screens[b.id];
+      // The tab is already closed.
+      if (!screen) return;
       screen.unsubscribe?.();
       screen.unsubscribePrompt?.();
       screen.unsubscribeOpen?.();
@@ -360,6 +364,8 @@ export class TabManager {
       screen.app = app;
       screen.term = term;
       screen.unsubscribe = app.onChange(state => {
+        // A notification can arrive after the tab was closed.
+        if (screen.closed) return;
         screen.state = state;
         if (screen.selected) {
           this.gui.setScreen(screen);
@@ -369,35 +375,41 @@ export class TabManager {
       // The prompts of the commands that the panel starts are shown in
       // dialogs, over the tab where the command runs.
       screen.unsubscribePrompt = app.onPrompt((req, signal) => {
+        if (screen.closed) return Promise.resolve(null);
         if (!screen.selected) this.selectScreen(b.id);
         return this.gui.prompt(req, signal);
       });
       // The keyboard shortcut of the panel. Only the selected tab gets the
       // keys.
       screen.unsubscribeOpen = app.onOpen(() => {
-        if (screen.selected) this.gui.openConnect();
+        if (screen.selected && !screen.closed) this.gui.openConnect();
       });
     }
 
-    app.done
-      .then(done => {
-        this.screens[b.id].unsubscribe?.();
-        this.screens[b.id].unsubscribePrompt?.();
-        this.screens[b.id].unsubscribeOpen?.();
-        terminalManager.cleanup(done);
-        if (isTest()) return;
-        const wasSelected = this.screens[b.id].selected;
-        delete this.screens[b.id];
-        this.parent.removeChild(e);
-        this.buttons.removeChild(b);
-        const first = Object.keys(this.screens)[0];
-        if (wasSelected && first) {
-          this.selectScreen(first);
-        } else if (!first) {
-          this.gui.setScreen(null);
-        }
-      })
-      .catch(fail);
+    // onDone closes the tab when its app is done.
+    const onDone = done => {
+      const screen = this.screens[b.id];
+      screen.unsubscribe?.();
+      screen.unsubscribePrompt?.();
+      screen.unsubscribeOpen?.();
+      terminalManager.cleanup(done);
+      if (isTest()) return;
+      const wasSelected = screen.selected;
+      // The callbacks that are already running see that the tab is gone.
+      screen.closed = true;
+      screen.selected = false;
+      delete this.screens[b.id];
+      this.parent.removeChild(e);
+      this.buttons.removeChild(b);
+      const first = Object.keys(this.screens)[0];
+      if (wasSelected && first) {
+        this.selectScreen(first);
+      } else if (!first) {
+        this.gui.setScreen(null);
+      }
+    };
+    // fail only handles the app's error: after onDone, the tab is gone.
+    app.done.then(onDone, fail).catch(err => console.log('SSH ERROR', err));
   }
 
   _showMessage(element, text) {

@@ -235,21 +235,27 @@ test('TabManager opens the panel with the shortcut of the selected tab', async t
 });
 
 test('tabShortcut', async () => {
-  const key = (key, opts = {}) => tabShortcut(new KeyboardEvent('keydown', { key, altKey: true, ...opts }));
-  assert.equal(key('='), 'new');
-  assert.equal(key('+', { shiftKey: true }), 'new');
-  assert.equal(key('+', { code: 'NumpadAdd' }), 'new');
-  // The Option key of a Mac changes the key.
-  assert.equal(key('≠', { code: 'Equal' }), 'new');
-  assert.equal(key('ArrowRight', { shiftKey: true }), 'next');
-  assert.equal(key('ArrowLeft', { shiftKey: true }), 'previous');
+  const key = (key, opts = {}) => tabShortcut(new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: true, ...opts }));
+  assert.equal(key('Enter'), 'new');
+  assert.equal(key('Enter', { code: 'NumpadEnter' }), 'new');
+  assert.equal(key('}', { code: 'BracketRight' }), 'next');
+  assert.equal(key('{', { code: 'BracketLeft' }), 'previous');
+  // The brackets are matched by their position, e.g. Ü and + on a German
+  // keyboard.
+  assert.equal(key('+', { code: 'BracketRight' }), 'next');
+  assert.equal(key('Ü', { code: 'BracketLeft' }), 'previous');
 
-  assert.equal(key('ArrowRight'), null);
-  assert.equal(key('=', { altKey: false }), null);
-  assert.equal(key('=', { ctrlKey: true }), null);
-  assert.equal(key('=', { metaKey: true }), null);
-  assert.equal(key('ArrowLeft', { shiftKey: true, ctrlKey: true }), null);
-  assert.equal(key('a'), null);
+  assert.equal(key('Enter', { ctrlKey: false }), null);
+  assert.equal(key('Enter', { shiftKey: false }), null);
+  assert.equal(key('Enter', { altKey: true }), null);
+  assert.equal(key('Enter', { metaKey: true }), null);
+  // ALTGR is CTRL-ALT on Windows.
+  assert.equal(key('}', { code: 'BracketRight', altKey: true }), null);
+  assert.equal(key('{', { code: 'BracketLeft', shiftKey: false }), null);
+  // The old shortcuts.
+  assert.equal(key('=', { ctrlKey: false, shiftKey: false, altKey: true, code: 'Equal' }), null);
+  assert.equal(key('ArrowRight', { ctrlKey: false, altKey: true }), null);
+  assert.equal(key('A', { code: 'KeyA' }), null);
 });
 
 test('TabManager has keyboard shortcuts for the tabs', async t => {
@@ -261,37 +267,40 @@ test('TabManager has keyboard shortcuts for the tabs', async t => {
   // whether the tabs took it.
   const press = (key, opts = {}) => {
     const id = selected(tm)[0].replace('button-', 'screen-');
-    const e = new KeyboardEvent('keydown', { key, altKey: true, bubbles: true, cancelable: true, ...opts });
+    const e = new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, ...opts });
     parent.querySelector(`#${id} .xterm-helper-textarea`).dispatchEvent(e);
     return e.defaultPrevented;
   };
-  assert.equal(tm.addButton.title, 'New tab (Alt+=)');
+  const next = () => press('}', { code: 'BracketRight' });
+  const previous = () => press('{', { code: 'BracketLeft' });
+  assert.equal(tm.addButton.title, 'New tab (Ctrl+Shift+Enter)');
 
-  // With one tab, the keys that select a tab go to the terminal.
-  assert.ok(!press('ArrowRight', { shiftKey: true }), 'next with one tab');
+  // With one tab, the keys that select a tab do nothing.
+  assert.ok(next(), 'next with one tab');
+  assert.deepEqual(selected(tm), ['button-1']);
 
-  assert.ok(press('='), 'new tab');
+  assert.ok(press('Enter'), 'new tab');
   await waitFor(() => apps[1]?.change, 'the second app');
   apps[1].change(state());
   assert.deepEqual(selected(tm), ['button-2']);
   // Holding the keys doesn't open more tabs.
-  assert.ok(press('=', { repeat: true }), 'repeat');
+  assert.ok(press('Enter', { repeat: true }), 'repeat');
   await sleep(50);
   assert.equal(apps.length, 2, 'tabs');
 
-  assert.ok(press('ArrowRight', { shiftKey: true }), 'next');
+  assert.ok(next(), 'next');
   assert.deepEqual(selected(tm), ['button-1']);
-  assert.ok(press('ArrowLeft', { shiftKey: true }), 'previous');
+  assert.ok(previous(), 'previous');
   assert.deepEqual(selected(tm), ['button-2']);
-  assert.ok(press('ArrowLeft', { shiftKey: true }), 'previous');
+  assert.ok(previous(), 'previous');
   assert.deepEqual(selected(tm), ['button-1']);
-  assert.ok(!press('a'), 'a');
+  assert.ok(!press('A', { code: 'KeyA' }), 'a');
 
   // The user turned off the shortcuts.
   apps[0].change(state({ gui: false, shortcuts: false }));
   assert.equal(tm.addButton.title, 'New tab');
-  assert.ok(!press('='), 'new tab while off');
-  assert.ok(!press('ArrowRight', { shiftKey: true }), 'next while off');
+  assert.ok(!press('Enter'), 'new tab while off');
+  assert.ok(!next(), 'next while off');
   await sleep(50);
   assert.equal(apps.length, 2, 'tabs');
   assert.deepEqual(selected(tm), ['button-1']);

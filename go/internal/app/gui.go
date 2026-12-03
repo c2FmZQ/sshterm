@@ -326,6 +326,10 @@ func (a *App) changeNotifier(ctx context.Context) {
 		// whether the shortcuts are on. The params, which have these
 		// settings, may have been changed by another tab.
 		a.tryRefreshDB()
+		// Another tab may have changed the theme.
+		if theme := a.savedTheme(); theme != "" && theme != a.theme {
+			a.setTheme(theme)
+		}
 		state := GUIState{Shortcuts: a.shortcutsEnabled()}
 		if a.guiEnabled() {
 			state = a.State()
@@ -358,16 +362,13 @@ func (a *App) State() GUIState {
 		Version:       a.cfg.Version,
 		Persist:       a.data.Persist,
 		PersistLocked: a.cfg.Persist != nil,
-		Theme:         a.cfg.Theme,
+		Theme:         a.savedTheme(),
 		JumpHosts:     a.defaultJumpHosts(),
 		Keys:          []GUIKey{},
 		Endpoints:     []GUIEndpoint{},
 		Hosts:         []GUIHost{},
 		Authorities:   []GUIAuthority{},
 		Agent:         GUIAgent{Keys: []GUIAgentKey{}},
-	}
-	if theme, ok := a.data.Params["theme"].(string); ok {
-		state.Theme = theme
 	}
 
 	inAgent := make(map[string]bool)

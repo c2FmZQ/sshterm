@@ -345,11 +345,11 @@ In the tabs, also during SSH sessions:
 
 | Keys | Action |
 | --- | --- |
-| `ALT-+` or `ALT-=` | Open a new tab |
-| `ALT-SHIFT-RIGHT` | Select the next tab |
-| `ALT-SHIFT-LEFT` | Select the previous tab |
+| `CTRL-SHIFT-ENTER` | Open a new tab |
+| `CTRL-SHIFT-]` | Select the next tab |
+| `CTRL-SHIFT-[` | Select the previous tab |
 
-The tab shortcuts take these keys away from the applications that run in the SSH sessions. With only one tab, `ALT-SHIFT-RIGHT` and `ALT-SHIFT-LEFT` go to the application. If the shortcuts interfere with an application, turn them all off with `set shortcuts off`. To turn them off by default, set `"shortcuts": false` in `config.json`.
+The terminal doesn't send these keys to the applications that run in the SSH sessions (`CTRL-SHIFT-ENTER` is sent as `ENTER`), so the tab shortcuts don't take any key away from them. The brackets are the keys to the right of `P`, wherever the keyboard layout puts `[` and `]`. If the shortcuts interfere with something else, turn them all off with `set shortcuts off`. To turn them off by default, set `"shortcuts": false` in `config.json`.
 
 ### Command Reference
 

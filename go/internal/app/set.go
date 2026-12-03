@@ -59,7 +59,17 @@ func (a *App) shortcutsEnabled() bool {
 	return true
 }
 
+// savedTheme returns the color theme: the user's setting, which another tab
+// may have changed, or the config's.
+func (a *App) savedTheme() string {
+	if theme, ok := a.data.Params["theme"].(string); ok {
+		return theme
+	}
+	return a.cfg.Theme
+}
+
 func (a *App) setTheme(t string) {
+	a.theme = t
 	var bg, fg string
 	switch t {
 	case "light":
@@ -168,8 +178,8 @@ func (a *App) setCommand() *cli.App {
 				Usage:     "Turn the keyboard shortcuts on or off.",
 				UsageText: "set shortcuts [on|off|toggle]",
 				Description: "The keyboard shortcuts are listed by \"help shortcuts\". The shortcuts\n" +
-					"of the tabs also work during SSH sessions, where they take the keys\n" +
-					"away from the remote applications. Turn them off if they interfere.",
+					"of the tabs also work during SSH sessions. Turn them off if they\n" +
+					"interfere.",
 				Action: func(ctx *cli.Context) error {
 					if ctx.Args().Len() > 1 {
 						cli.ShowSubcommandHelp(ctx)
