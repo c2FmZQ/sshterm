@@ -1976,7 +1976,9 @@ export class GuiPanel {
     const tr = h('tr', {
       tabIndex: -1,
       class: 'type-' + e.type,
-      onclick: ev => this.clickFile(e, ev),
+      // A click only moves the focus: the checkboxes, or Space, select
+      // the entries.
+      onclick: ev => ev.currentTarget.focus(),
       ondblclick: () => this.openFile(e),
     },
       h('td', { class: 'check' }, check),
@@ -2047,21 +2049,6 @@ export class GuiPanel {
   focusFiles() {
     const rows = [...this.fmBody.rows].filter(r => r.entry);
     (rows.find(r => this.fmSelected.has(r.entry.name)) || rows[0] || this.closeButton).focus();
-  }
-
-  // clickFile selects the entry, or adds it to the selection, or removes it,
-  // with Ctrl or Cmd.
-  clickFile(e, ev) {
-    ev.currentTarget.focus();
-    if (!e.safe || !this.entriesUsable()) return;
-    if (ev.ctrlKey || ev.metaKey) {
-      if (this.fmSelected.has(e.name)) this.fmSelected.delete(e.name);
-      else this.fmSelected.add(e.name);
-    } else {
-      this.fmSelected.clear();
-      this.fmSelected.add(e.name);
-    }
-    this.syncSelection();
   }
 
   // openFile opens a directory, or shows a file with the view command.

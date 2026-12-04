@@ -88,11 +88,12 @@ function tool(panel, label) {
   return button(panel.element.querySelector('.toolbar'), label);
 }
 
-// select selects the entries, like the user would with clicks.
+// select selects the entries, and only them, like the user would with
+// clicks on their checkboxes.
 function select(panel, ...names) {
-  names.forEach((n, i) => {
-    row(panel, n).dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: i > 0 }));
-  });
+  for (const r of rows(panel)) {
+    if (r.check.checked !== names.includes(r.entry.name)) r.check.click();
+  }
 }
 
 // nextCall waits for the next command that the app hasn't returned yet, and
@@ -211,6 +212,23 @@ test('files: navigation runs cd with absolute paths at the sftp prompt', async t
   tool(panel, 'Refresh').click();
   assert.deepEqual(await nextCall(app), ['pwd']);
   assert.ok(app.prompts.every(p => p === 'sftp'), 'all at the sftp prompt');
+});
+
+test('files: only the checkboxes select the entries', t => {
+  const { panel } = setup(t);
+  const click = (r, init) => r.dispatchEvent(new MouseEvent('click', { bubbles: true, ...init }));
+  click(row(panel, 'a.txt'));
+  assert.equal(document.activeElement, row(panel, 'a.txt'), 'a click focuses the row');
+  assert.deepEqual(panel.selectedFiles(), [], 'a click on a row selects nothing');
+  click(row(panel, 'b.txt'), { ctrlKey: true });
+  assert.deepEqual(panel.selectedFiles(), [], 'nor with Ctrl');
+  row(panel, 'a.txt').check.click();
+  row(panel, 'b.txt').check.click();
+  assert.deepEqual(panel.selectedFiles().map(e => e.name), ['a.txt', 'b.txt']);
+  click(row(panel, 'a.txt'));
+  assert.deepEqual(panel.selectedFiles().map(e => e.name), ['a.txt', 'b.txt'], 'a click on a row keeps the selection');
+  row(panel, 'a.txt').check.click();
+  assert.deepEqual(panel.selectedFiles().map(e => e.name), ['b.txt']);
 });
 
 test('files: the keyboard', async t => {
