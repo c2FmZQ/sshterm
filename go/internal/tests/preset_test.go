@@ -163,7 +163,7 @@ func TestPresetAuthorities(t *testing.T) {
 	script(t, []line{
 		{Type: "ca list\n", Expect: `testca ` + regexp.QuoteMeta(fp) + ` \*\.example\.com`},
 		{Type: "ep list\n", Expect: `myserver\.example\.com +\./websocket\?cert=true +foo `},
-		{Type: "ssh testuser@myserver.example.com foo\n", Expect: `(?s)Host certificate for myserver\.example\.com \(foo\) is NOT trusted.*not trusted for hostname "foo".*Choice>`},
+		{Type: "ssh testuser@myserver.example.com foo\n", Expect: `(?s)Host certificate for myserver\.example\.com \(foo\) is NOT trusted.*not trusted for hostname foo.*Choice>`},
 		{Type: "2\n", Expect: "Password: "},
 		{Type: "password\n", Expect: "exec: foo"},
 		{Wait: time.Second, Type: "\n\n"},

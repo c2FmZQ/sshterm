@@ -27,6 +27,7 @@
 
 import { run } from './runner.mjs';
 import './gui.test.mjs';
+import './files.test.mjs';
 import './ssh.test.mjs';
 import './main.test.mjs';
 import './stream-helper.test.mjs';

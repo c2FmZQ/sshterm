@@ -25,7 +25,9 @@
 
 // A minimal test runner for the browser. Tests are registered with test(),
 // and run one at a time, in order, by run(). Each test gets a context t with
-// t.cleanup(f), to run f after the test, even if it fails.
+// t.cleanup(f), to run f after the test, even if it fails, and t.skip(why),
+// to end the test, which checked nothing, e.g. in a window that is too
+// narrow: it is reported as skipped.
 //
 // When all the tests are done, window.jsTest has the results, and an element
 // with id "done" is added to the page.
@@ -39,6 +41,8 @@ export function test(name, fn) {
 }
 
 export class AssertionError extends Error {}
+
+class SkipError extends Error {}
 
 function show(v) {
   if (typeof v === 'string') return JSON.stringify(v);
@@ -91,7 +95,12 @@ export async function run() {
   for (const { name, fn } of tests) {
     if (!name.includes(grep)) continue;
     const cleanups = [];
-    const t = { cleanup: f => cleanups.push(f) };
+    const t = {
+      cleanup: f => cleanups.push(f),
+      skip: why => {
+        throw new SkipError(why);
+      },
+    };
     uncaught = [];
     let error = null;
     const start = performance.now();
@@ -119,7 +128,12 @@ export async function run() {
     await sleep(20);
     if (uncaught.length) error ??= new AssertionError(uncaught.join('\n'));
     const ms = Math.round(performance.now() - start);
-    const r = { name, ok: !error, ms };
+    let skipped;
+    if (error instanceof SkipError) {
+      skipped = error.message;
+      error = null;
+    }
+    const r = { name, ok: !error, ms, skipped };
     if (error) {
       r.error = error instanceof AssertionError ? error.message : String(error.stack || error);
       console.error('FAIL', name, error);
@@ -127,7 +141,7 @@ export async function run() {
     results.push(r);
     const li = document.createElement('li');
     li.className = r.ok ? 'pass' : 'fail';
-    li.textContent = `${r.ok ? 'PASS' : 'FAIL'} ${name} (${ms}ms)${r.ok ? '' : '\n' + r.error}`;
+    li.textContent = `${skipped !== undefined ? 'SKIP' : r.ok ? 'PASS' : 'FAIL'} ${name} (${ms}ms)${r.ok ? skipped ? ': ' + skipped : '' : '\n' + r.error}`;
     list.appendChild(li);
   }
   const failed = results.filter(r => !r.ok).length;

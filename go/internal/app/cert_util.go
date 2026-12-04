@@ -24,7 +24,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"path"
@@ -70,10 +69,10 @@ func checkCertificate(cert *ssh.Certificate, certType uint32) error {
 	if certType == ssh.HostCert && len(cert.CriticalOptions) > 0 {
 		var opts []string
 		for k := range cert.CriticalOptions {
-			opts = append(opts, termsafe.Name(k))
+			opts = append(opts, termsafe.DisplayName(k))
 		}
 		slices.Sort(opts)
-		errs = append(errs, fmt.Errorf("certificate has critical options: %v", opts))
+		errs = append(errs, &shownError{msg: "certificate has critical options: " + strings.Join(opts, " ")})
 	}
 	if cert.Signature == nil || cert.SignatureKey == nil || cert.Signature.Format == ssh.KeyAlgoRSA || cert.Signature.Format == ssh.KeyAlgoDSA {
 		errs = append(errs, fmt.Errorf("certificate signature is invalid"))
@@ -85,7 +84,7 @@ func checkCertificate(cert *ssh.Certificate, certType uint32) error {
 			errs = append(errs, fmt.Errorf("certificate signature is invalid"))
 		}
 	}
-	return errors.Join(errs...)
+	return joinErrors(errs...)
 }
 
 // checkHostCertPrincipal verifies that hostname is one of the certificate's

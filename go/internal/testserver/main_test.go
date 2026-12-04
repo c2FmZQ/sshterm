@@ -331,7 +331,7 @@ func TestSSHTerm(t *testing.T) {
 
 		listenEvents(&eventWG, chromedp.Console(ctx), func(m chromedp.ConsoleMessage) {
 			if m.IsException() {
-				t.Logf("Exception: * %s", m.Text)
+				t.Errorf("Exception: * %s", m.Text)
 			}
 		})
 		listenEvents(&eventWG, chromedp.Events(ctx, webauthn.CredentialAdded), func(ev webauthn.EventCredentialAdded) {
@@ -425,7 +425,7 @@ func TestSSHTerm(t *testing.T) {
 
 		listenEvents(&eventWG, chromedp.Console(ctx), func(m chromedp.ConsoleMessage) {
 			if m.IsException() {
-				t.Logf("Exception: * %s", m.Text)
+				t.Errorf("Exception: * %s", m.Text)
 			}
 		})
 
@@ -445,6 +445,8 @@ func TestSSHTerm(t *testing.T) {
 				OK    bool   `json:"ok"`
 				MS    int    `json:"ms"`
 				Error string `json:"error"`
+				// Skipped is why the test skipped, if it did.
+				Skipped *string `json:"skipped"`
 			} `json:"results"`
 			Passed int `json:"passed"`
 			Failed int `json:"failed"`
@@ -453,7 +455,9 @@ func TestSSHTerm(t *testing.T) {
 			t.Fatalf("results %q: %v", res, err)
 		}
 		for _, r := range results.Results {
-			if r.OK {
+			if r.OK && r.Skipped != nil {
+				t.Logf("SKIP %s (%dms): %s", r.Name, r.MS, *r.Skipped)
+			} else if r.OK {
 				t.Logf("PASS %s (%dms)", r.Name, r.MS)
 			} else {
 				t.Errorf("FAIL %s (%dms)\n%s", r.Name, r.MS, r.Error)

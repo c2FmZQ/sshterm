@@ -25,11 +25,52 @@
 
 // Helpers for the tests of the command panel.
 
+import { GuiPanel } from '../gui.mjs';
 import { assert, waitFor } from './runner.mjs';
 
 // openDialog waits for the open dialog, and returns it.
 export function openDialog(what = 'a dialog') {
   return waitFor(() => document.querySelector('dialog.sshterm-gui-dialog[open]'), what);
+}
+
+// dialogClosed waits until no dialog is left: the dialogs are removed when
+// they close.
+export function dialogClosed() {
+  return waitFor(() => !document.querySelector('dialog.sshterm-gui-dialog'), 'the dialog is removed');
+}
+
+// setupPanel returns a panel that controls a tab with a fake app, whose state
+// is st, and that is open if open is set. docks has what the panel passed to
+// onDock.
+export function setupPanel(t, st, { open = false } = {}) {
+  const panel = new GuiPanel();
+  document.body.append(panel.toggleButton, panel.element);
+  const docks = [];
+  panel.onDock = d => docks.push(d);
+  const app = new FakeApp();
+  const screen = { app, term: fakeTerm(), state: st };
+  panel.setScreen(screen);
+  if (open) panel.setOpen(true);
+  t.cleanup(() => {
+    closeDialogs();
+    panel.element.remove();
+    panel.toggleButton.remove();
+  });
+  return {
+    panel,
+    app,
+    screen,
+    docks,
+    setState(s) {
+      screen.state = s;
+      panel.setScreen(screen);
+    },
+  };
+}
+
+// status returns the status line of the panel.
+export function status(panel) {
+  return panel.element.querySelector('.status');
 }
 
 // noDialog asserts that no dialog is open.
@@ -58,6 +99,8 @@ export function input(dialog, name) {
 export function fill(dialog, name, value) {
   const e = input(dialog, name);
   if (e.type === 'checkbox') {
+    // As a click does.
+    e.indeterminate = false;
     e.checked = value;
   } else {
     e.value = value;
@@ -95,11 +138,28 @@ export function messages(dialog) {
 export class FakeApp {
   constructor() {
     this.calls = [];
+    this.prompts = [];
+    // shown records the calls to setFilesShown.
+    this.shown = [];
     this.result = () => Promise.resolve();
   }
 
-  exec(argv) {
+  setFilesShown(shown) {
+    this.shown.push(shown);
+  }
+
+  // setFilesWidth records the widths to save in this.widths.
+  setFilesWidth(width) {
+    (this.widths ??= []).push(width);
+  }
+
+  // exec records argv, the prompt where it runs: undefined for the main
+  // prompt, or 'sftp', and where, the session and directory of an sftp
+  // command, in this.wheres.
+  exec(argv, prompt, where) {
     this.calls.push(argv);
+    this.prompts.push(prompt);
+    (this.wheres ??= []).push(where);
     return this.result(argv);
   }
 
@@ -122,6 +182,7 @@ export function state(overrides = {}) {
     gui: true,
     ready: true,
     version: 'v1.2.3',
+    maxLineLength: 4096,
     persist: false,
     persistLocked: false,
     theme: 'dark',
