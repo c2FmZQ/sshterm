@@ -30,7 +30,7 @@
 import { TabManager, sanitizeTitle, tabShortcut } from '../ssh.mjs';
 import { test, assert, waitFor, sleep } from './runner.mjs';
 import {
-  FakeApp, button, closeDialogs, fill, input, openDialog, state, submit, title,
+  FakeApp, button, closeDialogs, dialogClosed, fill, input, openDialog, state, submit, title,
 } from './helpers.mjs';
 
 test('sanitizeTitle', async () => {
@@ -79,6 +79,10 @@ function fakeApps(t, { bridge = true, fail = false, startError = null } = {}) {
       };
       app.onOpen = cb => {
         app.open = cb;
+        return () => app.unsubscribed++;
+      };
+      app.onView = cb => {
+        app.view = cb;
         return () => app.unsubscribed++;
       };
     }
@@ -197,6 +201,30 @@ test('TabManager shows the state of the selected tab in the panel', async t => {
   await gui.run(['help']);
   assert.deepEqual(apps[0].calls, [['help']]);
   assert.deepEqual(apps[1].calls, []);
+});
+
+test('TabManager keeps the preview cache during the sftp session', async t => {
+  const apps = fakeApps(t);
+  const { tm } = tabs(t, apps);
+  await waitFor(() => apps[0]?.view, 'the view handler');
+  const file = { name: 'a.txt', path: '/a.txt', pathSafe: true, size: 5, mtime: 1, session: 1 };
+  const show = async content => {
+    const shown = apps[0].view(file, content);
+    if (shown) {
+      (await openDialog()).close();
+      await dialogClosed();
+    }
+    return shown;
+  };
+  // The GUI is off: the state never has the session.
+  apps[0].change({ shortcuts: true });
+  assert.equal(await show(new TextEncoder().encode('hello')), true);
+  apps[0].change({ shortcuts: true });
+  assert.equal(await show(null), true, 'from the cache');
+  // The GUI is on, and the session ended.
+  apps[0].change(state());
+  assert.ok(!tm.screens[selected(tm)[0]].previewCache, 'emptied');
+  assert.equal(await show(null), false);
 });
 
 test('TabManager shows the prompts over the tab of the command', async t => {
@@ -320,7 +348,7 @@ test('TabManager closes the tab when the app exits', async t => {
   // A tab that is not selected.
   apps[2].finish('exited');
   await waitFor(() => !tm.screens['button-3'], 'tab 3 closed');
-  assert.equal(apps[2].unsubscribed, 3, 'the listeners were not removed');
+  assert.equal(apps[2].unsubscribed, 4, 'the listeners were not removed');
   assert.deepEqual(tabLabels(tm), ['1', '2', 'add', 'gui']);
   assert.equal(parent.querySelector('#screen-3'), null, 'the terminal was not removed');
   assert.deepEqual(selected(tm), ['button-2']);
@@ -373,7 +401,7 @@ for (const [name, opts] of [
     // The panel doesn't use the app.
     assert.equal(tm.screens['button-1'].app, undefined, 'app');
     assert.ok(tm.gui.toggleButton.hidden, 'toggle');
-    if (opts.fail) assert.equal(apps[0].unsubscribed, 3, 'the listeners were not removed');
+    if (opts.fail) assert.equal(apps[0].unsubscribed, 4, 'the listeners were not removed');
 
     // The other tabs still work.
     tm.addButton.click();
@@ -454,9 +482,8 @@ test('the panel runs commands in the real app', async t => {
   const names = name => [...section(name).querySelectorAll('.name')].map(e => e.textContent);
   const choose = (sectionName, name, action) => {
     const li = [...section(sectionName).querySelectorAll('li')].find(li => li.querySelector('.name')?.textContent === name);
-    const menu = li.querySelector('select.menu');
-    menu.value = [...menu.options].find(o => o.textContent === action).value;
-    menu.dispatchEvent(new Event('change'));
+    li.querySelector('button.menu').click();
+    [...li.querySelectorAll('.menu-list [role=menuitem]')].find(o => o.textContent === action).click();
   };
   // next submits the dialog d, and returns the next one.
   const next = async d => {
@@ -488,7 +515,7 @@ test('the panel runs commands in the real app', async t => {
   fill(d, 'url', './websocket');
   submit(d);
   await waitFor(() => names('Endpoints').includes('my endpoint'), 'the endpoint');
-  assert.ok(termText(term).includes("ep add 'my endpoint' ./websocket"), 'the command is not in the terminal');
+  assert.ok(termText(term).includes('ep add "my endpoint" ./websocket'), 'the command is not in the terminal');
 
   // A command with prompts.
   button(section('Keys'), 'Generate…').click();

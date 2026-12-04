@@ -13,6 +13,7 @@ require (
 	github.com/pkg/sftp v1.13.13
 	github.com/urfave/cli/v2 v2.27.7
 	golang.org/x/crypto v0.59.0
+	golang.org/x/image v0.48.0
 	golang.org/x/term v0.48.0
 )
 

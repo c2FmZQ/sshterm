@@ -1,5 +1,6 @@
 ssh.wasm
 tests.wasm
+preview.wasm
 wasm_exec.js
 node_modules
 xterm.css

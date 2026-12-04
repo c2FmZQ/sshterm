@@ -66,8 +66,8 @@ func TestSafeFileName(t *testing.T) {
 		{"tab\there", false},
 		{"new\nline", false},
 		{"c1\u0085", false},
-		{"invoice‮fdp.exe", false},
-		{"isolate⁦x", false},
+		{"invoice\u202efdp.exe", false},
+		{"isolate\u2066x", false},
 		{"bad\xffutf8", false},
 	} {
 		if got := safeFileName(tc.name); got != tc.want {
@@ -80,18 +80,25 @@ func TestSafePath(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		want bool
+		// shown is what shownPath returns.
+		shown string
 	}{
-		{"/", true},
-		{"/home/user", true},
-		{"/home/user/~", true},
-		{"relative", false},
-		{"", false},
-		{"/home/\x1b[31m", false},
-		{"/home/‮exe", false},
-		{"/home/\xff", false},
+		{"/", true, ""},
+		{"/home/user", true, ""},
+		{"/home/user/~", true, ""},
+		{"relative", false, "relative"},
+		{"", false, ""},
+		{"/home/\x1b[31m", false, `"/home/\x1b[31m"`},
+		{"/home/\u202eexe", false, `"/home/\u202eexe"`},
+		{"/home/\xff", false, `"/home/\xff"`},
+		// The page shows it with displayName.
+		{"/home/a\\b\u200b", true, ""},
 	} {
 		if got := safePath(tc.path); got != tc.want {
 			t.Errorf("safePath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+		if got := shownPath(tc.path); got != tc.shown {
+			t.Errorf("shownPath(%q) = %q, want %q", tc.path, got, tc.shown)
 		}
 	}
 }
@@ -107,6 +114,7 @@ func TestFileEntries(t *testing.T) {
 		fakeFileInfo{name: "fifo", mode: fs.ModeNamedPipe | 0o600, mtime: mtime},
 		fakeFileInfo{name: "suid", mode: fs.ModeSetuid | fs.ModeSetgid | 0o755, mtime: mtime},
 		fakeFileInfo{name: "evil\x1b.txt", mode: 0o644, mtime: mtime},
+		fakeFileInfo{name: "latin\xe9", mode: 0o644, mtime: mtime},
 	}
 	entries, truncated := fileEntries(infos, 100)
 	if truncated {
@@ -114,8 +122,10 @@ func TestFileEntries(t *testing.T) {
 	}
 	want := []GUIFileEntry{
 		{Name: "dir", Safe: true, Type: "dir", Mode: "dtrwxrwxrwx", Perm: 0o1777, ModTime: 1700000000},
-		{Name: "evil\x1b.txt", Safe: false, Type: "file", Mode: "-rw-r--r--", Perm: 0o644, ModTime: 1700000000},
+		{Name: "evil\x1b.txt", Safe: false, Shown: `"evil\x1b.txt"`, Type: "file", Mode: "-rw-r--r--", Perm: 0o644, ModTime: 1700000000},
 		{Name: "fifo", Safe: true, Type: "other", Mode: "prw-------", Perm: 0o600, ModTime: 1700000000},
+		// JSON would change the byte: Shown is what the page shows.
+		{Name: "latin\xe9", Safe: false, Shown: `"latin\xe9"`, Type: "file", Mode: "-rw-r--r--", Perm: 0o644, ModTime: 1700000000},
 		{Name: "link", Safe: true, Type: "link", Mode: "Lrwxrwxrwx", Perm: 0o777, ModTime: 1700000000},
 		{Name: "suid", Safe: true, Type: "file", Mode: "ugrwxr-xr-x", Perm: 0o6755, ModTime: 1700000000},
 		{Name: "zeta.txt", Safe: true, Type: "file", Size: 12, Mode: "-rw-r--r--", Perm: 0o644, ModTime: 1700000000},

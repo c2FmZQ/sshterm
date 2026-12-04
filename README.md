@@ -329,6 +329,12 @@ The menus of the keys, known hosts, and certificate authorities can also copy th
 
 The panel doesn't replace the command line. Each action runs the equivalent CLI command, which is typed at the prompt as if you had typed it: it is shown in the terminal and added to the command history. When a command that the panel started needs more input, e.g. a passphrase, a confirmation, or whether to trust a host key, it asks in a dialog. The questions and answers are also shown in the terminal, except secrets. Commands that you type always ask in the terminal. The panel is disabled while a command or a session is running in the current tab.
 
+#### File Manager
+
+During an `sftp` session, the panel is a file manager. It opens when the panel started the session, and with the ☰ button or `ALT-C` at the `sftp>` prompt. It is next to the terminal, or below it on a narrow screen, so the terminal stays visible; drag the divider between them, or focus it and use the arrow keys, to resize it. Its width is saved in the database when the database is persisted (`db persist on`). It shows the current directory, with buttons to go up, home, or to any parent directory, and to create folders, upload, view, download, rename, change permissions, and delete. Double-click a folder, or press Enter, to open it; on a file, it runs `view`. The arrow keys move between the entries, Space selects them, Backspace goes up, F2 renames, and Delete deletes. Files dropped on it are uploaded to the current directory.
+
+Like the rest of the panel, each action is an `sftp` command typed at the `sftp>` prompt, with absolute paths: e.g. Rename runs `mv -T -n`, which never replaces a file and never moves into a folder, and deleting a folder with its contents (`rm -R`) asks twice. Names from the server are untrusted: the characters that could change what the terminal or the page shows, e.g. control characters and bidi overrides, are shown escaped, and the name in quotes, like a Go string, e.g. `"a\u200bb"`. Entries whose names can't be shown or typed as is are marked, and can only be handled in the terminal. A directory shows at most 5000 entries.
+
 ### Keyboard Shortcuts
 
 At the `sshterm>` prompt:
@@ -339,7 +345,7 @@ At the `sshterm>` prompt:
 | `CTRL-R` | `reload` |
 | `ALT-H` | `help shortcuts` |
 | `ALT-G` | `set gui toggle` |
-| `ALT-C` | Open the command panel, in the connect form |
+| `ALT-C` | Open the command panel, in the connect form (also at the `sftp>` prompt, where it opens the file manager) |
 | `ALT-P` | `db persist toggle` |
 | `ALT-B` | `db restore` |
 | `CTRL-ALT-B` | `db backup` |
@@ -428,12 +434,13 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 *   `pwd` - Shows the current remote directory.
 *   `ls [-l] [path...]` - Lists remote files.
 *   `get <remote-file>...` - Downloads one or more files.
+*   `view <remote-file>` - Shows a file in a dialog: text, with its control characters and the invisible characters that change the direction of text shown visibly, or an image (PNG, JPEG, GIF, WebP) of at most 40 megapixels (fewer for some progressive JPEGs, which take more memory to decode), fitted to the dialog, or at its actual size when you click it. The images are decoded by Go code in a Web Worker, not by the browser. The file must be a regular file, or a link to one, of at most 32 MiB; only the first million characters of text are shown. The files that were viewed are kept in memory during the session, up to 100 MB per tab, and are shown again without being read again, unless their size or modification time changed.
 *   `put` - Uploads one or more files.
 *   `mkdir [-p] <directory>...` - Creates a remote directory.
 *   `rm [-R] <path>...` - Removes a remote file or directory.
 *   `rmdir <directory>...` - Removes a remote directory.
 *   `mv [-T] [-n] <old> <new>` or `mv [-n] <path>... <directory>` - Renames a remote file or directory, or moves files into a directory. With `-T`, `<new>` is always the new name, never a directory to move into. With `-n`, an existing destination is never replaced.
-*   `chmod <mode> <path>...` - Changes file permissions.
+*   `chmod <mode> <path>...` - Changes file permissions. The mode is octal, e.g. `chmod 2775 dir`, or symbolic, like chmod(1)'s but without umask, e.g. `chmod g+w,o-rwx file`. Like the server's `chmod`, it changes the target of a link.
 *   `ln [-s] <target> <link>` - Creates a hard or symbolic link.
 *   `help` or `?` - Shows available SFTP commands.
 *   `exit` or `quit` - Exits the SFTP session.

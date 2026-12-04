@@ -266,7 +266,7 @@ func (t *termIO) String() string {
 }
 
 func (t *termIO) Type(input string) {
-	t.buf.Reset()
+	t.Reset()
 	for _, c := range input {
 		time.Sleep(20 * time.Millisecond)
 		appConfig.Term.Call("input", fmt.Sprintf("%c", c), true)
@@ -279,7 +279,10 @@ func (t *termIO) Write(b []byte) (int, error) {
 	n, err := t.buf.Write(b)
 	if t.expect != nil {
 		if m := t.expect.FindStringSubmatch(t.buf.String()); len(m) != 0 {
+			// The channel has room for the only match: Expect may
+			// have timed out, and waits for the lock.
 			t.expectCh <- m
+			t.expect = nil
 		}
 	}
 	return n, err
@@ -296,22 +299,23 @@ func (t *termIO) Expect(tt *testing.T, re string) []string {
 		return m
 	}
 	t.expect = r
-	t.expectCh = make(chan []string)
+	ch := make(chan []string, 1)
+	t.expectCh = ch
 	t.mu.Unlock()
 
 	select {
-	case result := <-t.expectCh:
+	case result := <-ch:
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		t.expect = nil
 		t.expectCh = nil
 		return result
 	case <-time.After(5 * time.Second):
-		appConfig.Term.Call("writeln", fmt.Sprintf("\r\nexpecting %q, timed out\r\nbuffer: %q", re, t.buf.String()))
 		t.mu.Lock()
-		defer t.mu.Unlock()
+		buf := t.buf.String()
 		t.expect = nil
 		t.expectCh = nil
+		t.mu.Unlock()
+		appConfig.Term.Call("writeln", fmt.Sprintf("\r\nexpecting %q, timed out\r\nbuffer: %q", re, buf))
 		tt.Fatalf("expecting %q, timed out", re)
 	}
 	return nil

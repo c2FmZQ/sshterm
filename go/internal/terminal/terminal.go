@@ -56,7 +56,7 @@ func New(ctx context.Context, t js.Value) *Terminal {
 			onData:   make(map[int]func(k string) any),
 		},
 	}
-	tt.vt = term.NewTerminal(tt.tw, "")
+	tt.vt = term.NewTerminal(newLineReadWriter(tt.tw), "")
 	tt.Escape = tt.vt.Escape
 	tt.setDefaultPrompt()
 
@@ -251,8 +251,11 @@ type resizeEvent struct {
 	rows int
 }
 
+// Raw returns the input and output of the terminal for another line editor,
+// e.g. a golang.org/x/term Terminal: a U+FFFD in the input is U+FFFF, which
+// LineText rewrites back in its lines, see lineInput.
 func (t *Terminal) Raw() io.ReadWriter {
-	return t.tw
+	return newLineReadWriter(t.tw)
 }
 
 func (t *Terminal) defaultPrompt() string {
@@ -450,7 +453,7 @@ func (t *Terminal) Confirm(prompt string, defaultYes bool) bool {
 
 func (t *Terminal) ReadLine() (line string, err error) {
 	line, err = t.vt.ReadLine()
-	line = strings.TrimRight(line, "\r\n")
+	line = LineText(strings.TrimRight(line, "\r\n"))
 	return
 }
 
@@ -509,6 +512,6 @@ func (t *Terminal) ReadPassword(prompt string) (line string, err error) {
 		prompt = prompt[i+1:]
 	}
 	line, err = t.vt.ReadPassword(prompt)
-	line = strings.TrimRight(line, "\r\n")
+	line = LineText(strings.TrimRight(line, "\r\n"))
 	return
 }

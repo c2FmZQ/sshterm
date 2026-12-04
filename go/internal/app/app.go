@@ -38,6 +38,7 @@ import (
 	"sync/atomic"
 	"syscall/js"
 	"time"
+	"unicode"
 
 	"github.com/urfave/cli/v2"
 	"golang.org/x/crypto/ssh/agent"
@@ -172,11 +173,25 @@ type App struct {
 	presetDone   bool
 
 	// sftpMu protects sftpState, the state of the sftp session that runs
-	// in this tab, if any, and sftpGen, which identifies the last time
-	// that the session's directory was read.
-	sftpMu    sync.Mutex
-	sftpState *GUISFTP
-	sftpGen   int
+	// in this tab, if any, sftpGen, which identifies the last time that
+	// the session's directory was read, sftpShown, whether the panel shows
+	// the session's files, see SetFilesShown, and sftpRelist, which reads
+	// the directory again during the session.
+	sftpMu     sync.Mutex
+	sftpState  *GUISFTP
+	sftpGen    int
+	sftpShown  bool
+	sftpRelist func()
+	// sftpSessions counts the sftp sessions of the tab, see
+	// ViewFile.Session. Only the sftp command uses it.
+	sftpSessions int
+
+	// filesWidthMu protects filesWidth, the width of the file manager to
+	// save, and filesWidthSaving, which is set while a goroutine waits to
+	// save it. See SetFilesWidth.
+	filesWidthMu     sync.Mutex
+	filesWidth       int
+	filesWidthSaving bool
 
 	// cmdMu is held while a command runs, and while dataState reads the
 	// data.
@@ -187,13 +202,15 @@ type App struct {
 	dataStateCache GUIState
 	// guiMu protects execReq, the command that Exec is waiting for,
 	// guiPrompt, which answers the prompts of the commands that Exec runs,
-	// onChange, which is notified when the state changes, and onOpenGUI,
-	// which opens the panel.
+	// onChange, which is notified when the state changes, onOpenGUI,
+	// which opens the panel, and onView, which shows the files of the view
+	// command.
 	guiMu     sync.Mutex
 	execReq   *execRequest
 	guiPrompt GUIPromptHandler
 	onChange  func(GUIState)
 	onOpenGUI func()
+	onView    func(ViewFile, []byte) (bool, error)
 	changeCh  chan struct{}
 
 	// theme is the color theme of the terminal, see setTheme.
@@ -477,7 +494,7 @@ func (a *App) Run() error {
 				}
 				target := username + "@" + a.cfg.AutoConnect.Hostname
 				if err := a.runSSH(ctx, target, a.cfg.AutoConnect.Identity, a.cfg.AutoConnect.Command, a.cfg.AutoConnect.ForwardAgent, a.cfg.AutoConnect.JumpHosts, a.cfg.AutoConnect.ZModem); err != nil {
-					t.Errorf("%s", termsafe.Text(err.Error()))
+					t.Errorf("%s", errorText(err))
 				}
 			},
 			func(err any) { // catch
@@ -503,7 +520,16 @@ func (a *App) Run() error {
 		"\x1bc":    {cmd: "(open the command panel)", desc: "ALT-C", run: a.openGUI},
 	}
 	done := t.OnData(func(k string) any {
-		if a.inShell.Load() || !a.atPrompt.Load() || !a.shortcutsEnabled() {
+		if a.inShell.Load() || !a.shortcutsEnabled() {
+			return nil
+		}
+		// At the sftp> prompt, the panel's shortcut opens the file
+		// manager. The other shortcuts are only for the main prompt.
+		if a.sftpAtPrompt.Load() && k == "\x1bc" {
+			a.openGUI()
+			return ""
+		}
+		if !a.atPrompt.Load() {
 			return nil
 		}
 		if k == "\x12" {
@@ -526,7 +552,7 @@ func (a *App) Run() error {
 	for _, c := range a.commands {
 		c.Writer = t
 		c.CommandNotFound = func(ctx *cli.Context, name string) {
-			t.Errorf("Unknown command %q. Try \"help\"", name)
+			t.Errorf("%s. Try \"help\"", errorText(errUnknownCommand(name)))
 		}
 		commandMap[c.Name] = c
 	}
@@ -589,6 +615,17 @@ func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]sho
 	if len(args) == 0 {
 		return nil
 	}
+	// The escapes in double quotes, e.g. "\x1b", can make any character,
+	// and the names of keys, hosts, and endpoints are shown as they are:
+	// no control characters but tabs and newlines, e.g. for the remote
+	// commands.
+	for _, arg := range args {
+		if strings.ContainsFunc(arg, func(r rune) bool { return unicode.IsControl(r) && r != '\t' && r != '\n' }) {
+			err := &shownError{msg: errInvalidCommand.Error() + ": invalid character in " + termsafe.DisplayName(arg), err: errInvalidCommand}
+			t.Errorf("%s", errorText(err))
+			return err
+		}
+	}
 	a.refreshDB()
 	switch name := args[0]; name {
 	case "help", "?":
@@ -642,8 +679,9 @@ func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]sho
 	default:
 		cmd, ok := commandMap[name]
 		if !ok {
-			t.Errorf("Unknown command %q. Try \"help\"", name)
-			return fmt.Errorf("unknown command %q", name)
+			err := errUnknownCommand(name)
+			t.Errorf("%s. Try \"help\"", errorText(err))
+			return err
 		}
 		jsutil.TryCatch(
 			func() { // try
@@ -668,7 +706,7 @@ func (a *App) runCommandLine(line string, fromGUI bool, shortcuts map[string]sho
 						t.Errorf("Aborted")
 					} else {
 						// Errors may contain text from the remote server.
-						t.Errorf("%s", termsafe.Text(err.Error()))
+						t.Errorf("%s", errorText(err))
 					}
 				}
 			},

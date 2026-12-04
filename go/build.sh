@@ -9,6 +9,10 @@ fi
 
 export CGO_ENABLED=0
 GOOS=js GOARCH=wasm go build -ldflags="-extldflags=-s -w -X main.Version=${VERSION:-dev}" -o ../docroot/ssh.wasm .
+# The image decoder of the previews, which runs in a Web Worker.
+GOOS=js GOARCH=wasm go build -ldflags="-extldflags=-s -w" -o ../docroot/preview.wasm ./preview
+# Its memory has a maximum: see preview.MaxMemory.
+go run ./internal/wasmlimit ../docroot/preview.wasm
 GOOS=js GOARCH=wasm go test -c -o ../docroot/tests.wasm ./internal/tests
 cp -f $(go env GOROOT)/lib/wasm/wasm_exec.js ../docroot/
 

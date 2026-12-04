@@ -192,7 +192,7 @@
   font-size: 0.8em;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre;
 }
 
 .sshterm-gui .badge {
@@ -205,15 +205,43 @@
   color: var(--muted);
 }
 
-.sshterm-gui select.menu {
+.sshterm-gui .menu-wrap {
+  position: relative;
   flex: 0 0 auto;
+}
+.sshterm-gui button.menu {
   width: 2.4em;
   padding: 0.1em 0;
-  appearance: none;
   text-align: center;
-  text-align-last: center;
   font-weight: bold;
   cursor: pointer;
+}
+.sshterm-gui .menu-list {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 12em;
+  padding: 0.2em 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.sshterm-gui .menu-list button {
+  padding: 0.3em 0.8em;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sshterm-gui .menu-list button:hover,
+.sshterm-gui .menu-list button:focus {
+  background: rgba(127, 127, 127, 0.25);
+  outline: none;
 }
 
 .sshterm-gui .actions {
@@ -328,7 +356,7 @@
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre;
 }
 
 .sshterm-gui .status.ok {
@@ -337,7 +365,7 @@
 
 .sshterm-gui .status.error {
   color: var(--danger);
-  white-space: normal;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -346,6 +374,9 @@
   border-radius: 6px;
   padding: 1em 1.25em;
   width: min(420px, 92vw);
+  /* E.g. the names of many files to delete: the buttons stay reachable. */
+  max-height: 92vh;
+  overflow: auto;
 }
 
 .sshterm-gui-dialog::backdrop {
@@ -364,6 +395,8 @@
 .sshterm-gui-dialog .message {
   margin: 0.5em 0;
   white-space: pre-wrap;
+  /* Long names, e.g. of files, without spaces. */
+  overflow-wrap: anywhere;
 }
 
 .sshterm-gui-dialog pre.message {
@@ -371,7 +404,6 @@
   font-size: 0.8em;
   max-height: 50vh;
   overflow: auto;
-  overflow-wrap: anywhere;
   padding: 0.5em;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -399,4 +431,325 @@
   justify-content: flex-end;
   gap: 0.5em;
   margin-top: 1em;
+}
+
+/* The file manager, during an sftp session. It is docked next to the
+ * terminal, which makes room for it: TabManager sets data-sshterm-docked on
+ * the terminals' element, see onDock in gui.mjs. On a narrow screen, it is
+ * below the terminal. The user can resize it with its splitter, which sets
+ * --sshterm-files-width or --sshterm-files-height on the page. The terminal
+ * always keeps some room, also when the window gets smaller. */
+:root {
+  --sshterm-files-width: min(640px, 55vw);
+  --sshterm-files-height: 55vh;
+  --sshterm-files-w: min(var(--sshterm-files-width), calc(100vw - 160px));
+  --sshterm-files-h: min(var(--sshterm-files-height), calc(100vh - 100px));
+}
+
+.sshterm-gui.files {
+  width: var(--sshterm-files-w);
+  box-shadow: none;
+}
+
+[data-sshterm-docked] {
+  margin-right: var(--sshterm-files-w);
+}
+
+.sshterm-gui .splitter {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sshterm-gui:not(.files) .splitter {
+  display: none;
+}
+
+.sshterm-gui .splitter:hover,
+.sshterm-gui .splitter:focus-visible,
+.sshterm-gui .splitter.dragging {
+  background-color: var(--accent);
+  outline: none;
+}
+
+/* The tab buttons stay visible next to the docked file manager. */
+[data-sshterm-docked] > .buttons {
+  right: var(--sshterm-files-w) !important;
+}
+
+@media (max-width: 700px) {
+  [data-sshterm-docked] > .buttons {
+    right: 0 !important;
+  }
+
+  .sshterm-gui.files {
+    top: auto;
+    width: 100vw;
+    height: var(--sshterm-files-h);
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+
+  [data-sshterm-docked] {
+    margin-right: 0;
+    height: calc(100% - var(--sshterm-files-h)) !important;
+  }
+
+  .sshterm-gui .splitter {
+    bottom: auto;
+    right: 0;
+    width: auto;
+    height: 8px;
+    cursor: row-resize;
+  }
+
+  .sshterm-gui table.files .mtime,
+  .sshterm-gui table.files .mode {
+    display: none;
+  }
+}
+
+.sshterm-gui .files-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sshterm-gui .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3em;
+  padding: 0.5em 0.75em;
+  border-bottom: 1px solid var(--border);
+}
+
+.sshterm-gui .toolbar button {
+  padding: 0.2em 0.5em;
+  font-size: 0.9em;
+}
+
+.sshterm-gui .path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.1em;
+  padding: 0.4em 0.75em;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.sshterm-gui .path button.crumb {
+  padding: 0 0.25em;
+  border: none;
+  background: none;
+  text-decoration: underline;
+}
+
+.sshterm-gui .path .current {
+  padding: 0 0.25em;
+  font-weight: 600;
+}
+
+.sshterm-gui .path .sep {
+  color: var(--muted);
+}
+
+.sshterm-gui .notice {
+  padding: 0.3em 0.75em;
+  font-size: 0.85em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.sshterm-gui .table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.sshterm-gui table.files {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.sshterm-gui table.files th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.25em 0.4em;
+  text-align: left;
+  background-color: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.sshterm-gui table.files th button.sort {
+  padding: 0;
+  border: none;
+  background: none;
+  font-weight: 600;
+}
+
+.sshterm-gui table.files th button.sort.sorted::after {
+  content: ' \25B2';
+  font-size: 0.7em;
+}
+
+.sshterm-gui table.files th button.sort.sorted.desc::after {
+  content: ' \25BC';
+}
+
+.sshterm-gui table.files td {
+  padding: 0.2em 0.4em;
+  border-bottom: 1px solid var(--border);
+  white-space: pre;
+}
+
+.sshterm-gui table.files .check {
+  width: 1.8em;
+}
+
+.sshterm-gui table.files td.name {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sshterm-gui table.files .size,
+.sshterm-gui table.files .mtime,
+.sshterm-gui table.files .mode {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.sshterm-gui table.files .size {
+  text-align: right;
+}
+
+.sshterm-gui table.files .mode {
+  font-family: ui-monospace, monospace;
+}
+
+.sshterm-gui table.files tbody tr {
+  cursor: default;
+}
+
+.sshterm-gui table.files tbody tr:hover,
+.sshterm-gui table.files tbody tr.selected {
+  background-color: var(--input-bg);
+}
+
+.sshterm-gui table.files tbody tr:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sshterm-gui table.files tr.type-dir .fname {
+  font-weight: 600;
+}
+
+.sshterm-gui table.files .link {
+  color: var(--muted);
+}
+
+.sshterm-gui table.files tr.empty td {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.sshterm-gui table.files tbody.stale {
+  opacity: 0.6;
+}
+
+.sshterm-gui .badge.unsafe {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* The viewer of the sftp view command. */
+.sshterm-gui-dialog.viewer {
+  width: min(1000px, 94vw);
+}
+
+.sshterm-gui-dialog.viewer h2 {
+  margin-bottom: 0.25em;
+  overflow-wrap: anywhere;
+}
+
+.sshterm-gui-dialog.viewer .help {
+  overflow-wrap: anywhere;
+}
+
+.sshterm-gui-dialog pre.view-text {
+  max-height: 65vh;
+  overflow: auto;
+  margin: 0.5em 0;
+  padding: 0.5em;
+  white-space: pre;
+  tab-size: 8;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85em;
+  background-color: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+/* The image previews. The canvas has the size of the image's pixels on the
+ * screen: see imagePreview in gui.mjs. */
+.sshterm-gui-dialog .view-image {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 65vh;
+  margin: 0.5em 0;
+  overflow: hidden;
+  background-color: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.sshterm-gui-dialog .view-image.zoom canvas {
+  cursor: zoom-in;
+}
+
+.sshterm-gui-dialog .view-image.actual canvas {
+  cursor: grab;
+  touch-action: none;
+}
+
+.sshterm-gui-dialog .view-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+
+/* Names from the server are shown with their spaces, see displayName: two
+   names that differ in their spaces don't look the same. The lines that
+   show them keep their spaces, and their characters in the order that they
+   have, like in the terminal: the bidi algorithm doesn't reorder them. */
+.sshterm-gui header .title,
+.sshterm-gui .path,
+.sshterm-gui .notice,
+.sshterm-gui-dialog h2,
+.sshterm-gui-dialog .help {
+  white-space: pre-wrap;
+}
+.sshterm-gui header .title,
+.sshterm-gui table.files td.name,
+.sshterm-gui .path span,
+.sshterm-gui .path button,
+.sshterm-gui .notice,
+.sshterm-gui .status,
+.sshterm-gui-dialog h2,
+.sshterm-gui-dialog .help,
+.sshterm-gui-dialog .message {
+  unicode-bidi: bidi-override;
+  direction: ltr;
 }

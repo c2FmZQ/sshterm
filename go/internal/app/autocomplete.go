@@ -27,6 +27,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/urfave/cli/v2"
 
@@ -63,7 +64,7 @@ func (ac *autoCompleter) autoCompleteLeft(line string) (newLine string, newPos i
 		return
 	case 1:
 		lastWord := argsRaw[len(argsRaw)-1]
-		newLine = line[:len(line)-len(lastWord)] + maybeQuote(m[0])
+		newLine = line[:len(line)-len(lastWord)] + shellwords.Quote(m[0])
 		if !strings.HasSuffix(m[0], "=") && !strings.HasSuffix(m[0], "/") {
 			newLine += " "
 		}
@@ -75,47 +76,44 @@ func (ac *autoCompleter) autoCompleteLeft(line string) (newLine string, newPos i
 		lp := longestPrefix(m)
 		if lp > len(lastWord) {
 			lastWordRaw := argsRaw[len(argsRaw)-1]
-			newLine = line[:len(line)-len(lastWordRaw)] + maybeQuote(m[0][:lp])
+			newLine = line[:len(line)-len(lastWordRaw)] + shellwords.Quote(m[0][:lp])
 			newPos = len(newLine)
 			ok = true
 			return
 		}
 		options = nil
 		for _, w := range m {
-			options = append(options, maybeQuote(w))
+			options = append(options, shellwords.Quote(w))
 		}
 		sort.Strings(options)
 	}
 	return
 }
 
-func maybeQuote(s string) string {
-	if strings.IndexAny(s, "\"'\\ \t") == -1 {
-		return s
-	}
-	var n strings.Builder
-	n.WriteRune('"')
-	for _, c := range s {
-		if c == '"' || c == '\\' {
-			n.WriteRune('\\')
-		}
-		n.WriteRune(c)
-	}
-	n.WriteRune('"')
-	return n.String()
-}
-
+// longestPrefix returns the length in bytes of the longest common prefix of
+// words that ends on a character boundary: it never cuts a multi-byte
+// character in half.
 func longestPrefix(words []string) int {
 	if len(words) == 0 {
 		return 0
 	}
-	for n := 0; ; n++ {
+	n := 0
+	for ; ; n++ {
+		same := true
 		for _, w := range words {
 			if len(w) <= n || w[n] != words[0][n] {
-				return n
+				same = false
+				break
 			}
 		}
+		if !same {
+			break
+		}
 	}
+	for n > 0 && n < len(words[0]) && !utf8.RuneStart(words[0][n]) {
+		n--
+	}
+	return n
 }
 
 func (ac *autoCompleter) findMatches(args []string) []string {

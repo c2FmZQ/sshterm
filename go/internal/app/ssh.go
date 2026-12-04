@@ -447,10 +447,10 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 	if !caExists {
 		errs = append(errs, fmt.Errorf("host certificate is signed by an unknown authority"))
 	} else if !caIsTrusted {
-		errs = append(errs, fmt.Errorf("host certificate is signed by an authority that is not trusted for hostname %q", certHostname))
+		errs = append(errs, &shownError{msg: "host certificate is signed by an authority that is not trusted for hostname " + termsafe.DisplayName(certHostname)})
 	}
 
-	err := errors.Join(errs...)
+	err := joinErrors(errs...)
 	if err == nil {
 		a.term.Printf("Host certificate for %s is trusted.\n", displayName)
 		return nil
@@ -461,7 +461,7 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 	fmt.Fprintf(&msg, "Host certificate for %s:\n", displayName)
 	printCertificate(&msg, cert)
 	msg.WriteString("\n")
-	fmt.Fprintf(&msg, "%sHost certificate for %s is NOT trusted:\n  %v\n%s\n", t.Escape.Red, displayName, strings.ReplaceAll(termsafe.Text(err.Error()), "\n", "\n  "), t.Escape.Reset)
+	fmt.Fprintf(&msg, "%sHost certificate for %s is NOT trusted:\n  %v\n%s\n", t.Escape.Red, displayName, strings.ReplaceAll(errorText(err), "\n", "\n  "), t.Escape.Reset)
 
 	options := []string{
 		"Abort the connection",
@@ -480,7 +480,7 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 	var hostnames []string
 	if ep != nil && certErr == nil && principalErr != nil {
 		for _, p := range cert.ValidPrincipals {
-			if strings.ContainsAny(p, "*?[") || termsafe.Name(p) != p {
+			if strings.ContainsAny(p, "*?[") || !termsafe.IsName(p) {
 				continue
 			}
 			if caTrustedFor(p) {
@@ -490,7 +490,7 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 	}
 	firstHostnameOption := len(options)
 	for _, h := range hostnames {
-		options = append(options, fmt.Sprintf("Continue, and set the hostname of endpoint %s to %s.", ep.Name, h))
+		options = append(options, fmt.Sprintf("Continue, and set the hostname of endpoint %s to %s.", ep.Name, termsafe.DisplayName(h)))
 	}
 
 	choice := t.Choose(msg.String(), options, 0)
