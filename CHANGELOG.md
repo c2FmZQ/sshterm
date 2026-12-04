@@ -9,8 +9,13 @@
 * Add a default identity provider for the new keys: `set idp [<url>|none]`, or `"identityProvider"` in `config.json`. `keys generate` and `keys discover` use it without `--idp`, and `--idp=none` makes a key without one. The `generateKeys` of `config.json` use it without `identityProvider`, and `"identityProvider": "none"` makes a key without one. The panel has it in its settings, and its dialogs start with it.
 * Add `set shortcuts [on|off|toggle]` to turn off all the keyboard shortcuts, e.g. when they interfere with an application, and `"shortcuts": false` in `config.json` to turn them off by default.
 
+### :lock: Security fixes
+
+* `sftp`: a file or directory named `~` is no longer taken for the home directory. `./~`, a glob such as `./~*`, and even its absolute path resolved to the home directory, so e.g. `rm -R ./~` removed the home directory instead of the directory named `~`, which anyone who can write to a directory can create. Moving or uploading a file named `~` into a directory also used the home directory as the destination. Only `~` and `~/…`, as typed, are in the home directory now.
+
 ### :wrench: Bug fixes
 
+* `sftp`: the prompt no longer shows a directory whose name starts with the name of the home directory, e.g. `/home/user2` for the home directory `/home/user`, as if it were in the home directory (`~2`).
 * Show the error in the terminal when the app fails to start or stops with an error. The terminal was removed, and the error with it.
 * Allow `UDPv4` and `UDPv6` PROXY protocol v2 headers in `sshterm-server` `--jump-proxy-protocol` so proxies forwarding QUIC connections (such as `tlsproxy`) are accepted and preserve the client IP.
 

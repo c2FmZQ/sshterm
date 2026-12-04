@@ -780,6 +780,28 @@ func TestSFTP(t *testing.T) {
 		{Type: "rm *\n", Expect: "sftp> "},
 		{Type: "cd ..\n", Expect: "sftp> "},
 		{Type: "rmdir flagtest\n", Expect: "sftp> "},
+	})
+
+	// A file named "~" is not the home directory, whether it's typed as
+	// "./~", expanded by a glob, or the base name of an uploaded or moved
+	// file. If any of these resolved to the home directory, "dir", which
+	// is in the home directory, would be gone at the end.
+	fileUploader.enqueue("~", "text/plain", int64(len(txt)), txt)
+	script(t, []line{
+		{Type: "mkdir tildetest\n", Expect: "sftp> "},
+		{Type: "put tildetest\n", Expect: "100%"},
+		{Type: "cd tildetest\n", Expect: "sftp> "},
+		{Type: "mkdir dir\n", Expect: "sftp> "},
+		{Type: "mv ./~ dir\n", Expect: "sftp> "},
+		{Type: "ls dir\n", Expect: "(?s)ls dir\r\n~\r\n.*sftp> "},
+		{Type: "mkdir ./~\n", Expect: "sftp> "},
+		{Type: "cd ./~\n", Expect: `~/tildetest/~\x1b\[1;32m sftp> `},
+		{Type: "cd ..\n", Expect: `~/tildetest\x1b\[1;32m sftp> `},
+		{Type: "rm -R ./~*\n", Expect: "sftp> "},
+		{Type: "ls\n", Expect: "(?s)ls\r\ndir/?\r\n.*sftp> "},
+		{Type: "rm -R dir\n", Expect: "sftp> "},
+		{Type: "cd ~\n", Expect: `~\x1b\[1;32m sftp> `},
+		{Type: "rmdir tildetest\n", Expect: "sftp> "},
 		{Type: "exit\n"},
 
 		{Expect: prompt},
