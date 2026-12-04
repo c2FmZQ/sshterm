@@ -37,9 +37,13 @@ func isSpace(r rune) bool {
 	return false
 }
 
+// isWild returns whether r has a special meaning in a glob pattern. With
+// QuoteWild, Parse escapes these characters with a backslash when they are
+// quoted or escaped, including the backslash itself, so that the pattern only
+// matches them literally.
 func isWild(r rune) bool {
 	switch r {
-	case '*', '?', '[':
+	case '*', '?', '[', '\\':
 		return true
 	}
 	return false
@@ -102,6 +106,9 @@ func Parse(line string, opts ...Option) ([]string, []string) {
 		if r == '\\' {
 			bufRaw += string(r)
 			if singleQuoted {
+				if options.quoteWildcards {
+					buf += "\\"
+				}
 				buf += string(r)
 			} else {
 				escaped = true
@@ -158,6 +165,9 @@ func Parse(line string, opts ...Option) ([]string, []string) {
 	}
 
 	if escaped {
+		if options.quoteWildcards {
+			buf += "\\"
+		}
 		buf += "\\"
 		got = argSingle
 	}

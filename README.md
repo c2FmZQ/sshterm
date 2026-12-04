@@ -432,7 +432,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 *   `mkdir [-p] <directory>...` - Creates a remote directory.
 *   `rm [-R] <path>...` - Removes a remote file or directory.
 *   `rmdir <directory>...` - Removes a remote directory.
-*   `mv <old> <new>` - Renames a remote file or directory.
+*   `mv [-T] [-n] <old> <new>` or `mv [-n] <path>... <directory>` - Renames a remote file or directory, or moves files into a directory. With `-T`, `<new>` is always the new name, never a directory to move into. With `-n`, an existing destination is never replaced.
 *   `chmod <mode> <path>...` - Changes file permissions.
 *   `ln [-s] <target> <link>` - Creates a hard or symbolic link.
 *   `help` or `?` - Shows available SFTP commands.

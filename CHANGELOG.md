@@ -7,10 +7,12 @@
 * Add an optional graphical command panel, with menus and dialogs to manage keys, the SSH agent, endpoints, known hosts, certificate authorities, the database, and settings, and a form to start `ssh` and `sftp` connections. Its menus also copy public keys to the clipboard: of the keys, the known hosts, and the certificate authorities, and, for a key with a certificate, of its authority, as is or as a `cert-authority` line for `authorized_keys` with the certificate's first principal. It is on by default, and opens with the ☰ button or `ALT-C`. Turn it off with `set gui off` (or `ALT-G`), or by default with `"gui": false` in `config.json`. Every action runs the equivalent CLI command at the prompt, where it is shown and added to the command history. The passphrases, confirmations, and host key choices of these commands are asked in dialogs.
 * Add keyboard shortcuts for the tabs, which also work during SSH sessions: `CTRL-SHIFT-ENTER` opens a new tab, and `CTRL-SHIFT-]` and `CTRL-SHIFT-[` select the next and previous tabs.
 * Add a default identity provider for the new keys: `set idp [<url>|none]`, or `"identityProvider"` in `config.json`. `keys generate` and `keys discover` use it without `--idp`, and `--idp=none` makes a key without one. The `generateKeys` of `config.json` use it without `identityProvider`, and `"identityProvider": "none"` makes a key without one. The panel has it in its settings, and its dialogs start with it.
+* `sftp`: add `mv -T`, which always renames, never moves into a directory, and `mv -n`, which never replaces an existing file.
 * Add `set shortcuts [on|off|toggle]` to turn off all the keyboard shortcuts, e.g. when they interfere with an application, and `"shortcuts": false` in `config.json` to turn them off by default.
 
 ### :lock: Security fixes
 
+* `sftp`: a quoted or escaped backslash in an argument is no longer taken as the escape character of a glob pattern. E.g. `rm 'a\b'` removed a file named `ab` if there was one, instead of `a\b`.
 * `sftp`: a file or directory named `~` is no longer taken for the home directory. `./~`, a glob such as `./~*`, and even its absolute path resolved to the home directory, so e.g. `rm -R ./~` removed the home directory instead of the directory named `~`, which anyone who can write to a directory can create. Moving or uploading a file named `~` into a directory also used the home directory as the destination. Only `~` and `~/…`, as typed, are in the home directory now.
 
 ### :wrench: Bug fixes

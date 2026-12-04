@@ -457,9 +457,15 @@ func (t *Terminal) ReadLine() (line string, err error) {
 // ReadCommandLine is like ReadLine, but a line queued with Inject while it
 // waits is processed as if it was typed by the user.
 func (t *Terminal) ReadCommandLine() (line string, err error) {
+	return t.ReadCommandLineWith(t.ReadLine)
+}
+
+// ReadCommandLineWith is like ReadCommandLine, but it reads the line with
+// read, e.g. the ReadLine of another line editor that reads from Raw.
+func (t *Terminal) ReadCommandLineWith(read func() (string, error)) (line string, err error) {
 	t.tw.acceptInject.Store(true)
 	defer t.tw.acceptInject.Store(false)
-	return t.ReadLine()
+	return read()
 }
 
 // MaxLineLength is the length, in runes, of the longest line that the
@@ -467,9 +473,9 @@ func (t *Terminal) ReadCommandLine() (line string, err error) {
 // characters past it.
 const MaxLineLength = 4096
 
-// Inject queues line to be read by ReadCommandLine as if it was typed by the
-// user: it is echoed and added to the history. Any text that the user already
-// typed on the current line is replaced. The line must not contain control
+// Inject queues line to be read by ReadCommandLine or ReadCommandLineWith as if
+// it was typed by the user: it is echoed and added to the history. Any text
+// that the user already typed on the current line is replaced. The line must not contain control
 // characters, or more than MaxLineLength runes. Inject returns false if
 // another line is already queued.
 func (t *Terminal) Inject(line string) bool {

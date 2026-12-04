@@ -528,6 +528,22 @@ test('the panel runs commands in the real app', async t => {
   assert.ok(termText(term).includes('keys show nosuchkey'), 'the command is not in the terminal');
   await waitFor(() => screen.state.ready, 'ready');
 
+  // The prompt of exec. Without an sftp session, a command for the sftp>
+  // prompt doesn't run: at the main prompt, pwd would be an unknown command.
+  // An unknown prompt is refused.
+  const execErr = (argv, prompt) => screen.app.exec(argv, prompt).then(() => null, err => err);
+  let err = await execErr(['pwd'], 'sftp');
+  assert.ok(err?.notRun, `exec(pwd, 'sftp') without a session: ${err}`);
+  for (const prompt of ['bogus', 42, null]) {
+    err = await execErr(['pwd'], prompt);
+    assert.ok(err?.notRun && /unknown prompt/.test(err.message), `exec(pwd, ${prompt}): ${err}`);
+  }
+  assert.ok(!termText(term).includes('pwd'), 'a command that did not run is in the terminal');
+  // 'sshterm' is the main prompt, like no prompt.
+  err = await execErr(['pwd'], 'sshterm');
+  assert.ok(err && !err.notRun && /unknown command/.test(err.message), `exec(pwd, 'sshterm'): ${err}`);
+  await waitFor(() => screen.state.ready, 'ready');
+
   // The keyboard shortcut opens the panel, with the focus on the user.
   gui.setOpen(false);
   term.input('\x1bc', true);
