@@ -69,7 +69,7 @@ type GUIState struct {
 	// off.
 	Shortcuts bool `json:"shortcuts"`
 	// Ready is true when the app is at the command prompt, i.e. Exec can
-	// run a command.
+	// run a command. It is false during an sftp session: see SFTP.Ready.
 	Ready         bool   `json:"ready"`
 	Version       string `json:"version"`
 	Persist       bool   `json:"persist"`
@@ -85,6 +85,9 @@ type GUIState struct {
 	Hosts       []GUIHost      `json:"hosts"`
 	Authorities []GUIAuthority `json:"authorities"`
 	Agent       GUIAgent       `json:"agent"`
+	// SFTP is the state of the sftp session that runs in the tab, or nil
+	// if there is none.
+	SFTP *GUISFTP `json:"sftp,omitempty"`
 }
 
 type GUIKey struct {
@@ -143,9 +146,20 @@ type GUIAgentKey struct {
 // should then stop asking.
 type GUIPromptHandler func(ctx context.Context, req terminal.PromptRequest) (answer string, ok bool)
 
+// promptKind identifies the command prompt that an exec request is for.
+type promptKind int
+
+const (
+	// promptMain is the sshterm> prompt.
+	promptMain promptKind = iota
+	// promptSFTP is the sftp> prompt of an sftp session.
+	promptSFTP
+)
+
 type execRequest struct {
-	line string
-	done chan error
+	prompt promptKind
+	line   string
+	done   chan error
 }
 
 // guiEnabled returns whether the graphical panel is on. The user's setting
@@ -170,6 +184,29 @@ func (a *App) guiEnabled() bool {
 // that the command returned, if any. The error is also shown in the terminal.
 // Exec returns ErrBusy if the app is not at the command prompt.
 func (a *App) Exec(ctx context.Context, args []string) error {
+	return a.exec(ctx, promptMain, args)
+}
+
+// ExecSFTP is like Exec, but it runs an sftp command at the sftp> prompt of
+// the sftp session that runs in the tab. It returns ErrBusy if there is no
+// session, or if it isn't at its prompt. The command never runs at another
+// prompt, e.g. if the session ends first.
+func (a *App) ExecSFTP(ctx context.Context, args []string) error {
+	return a.exec(ctx, promptSFTP, args)
+}
+
+// atPromptKind returns whether the app waits for a command at prompt p.
+func (a *App) atPromptKind(p promptKind) bool {
+	switch p {
+	case promptMain:
+		return a.atPrompt.Load() && !a.inShell.Load()
+	case promptSFTP:
+		return a.sftpAtPrompt.Load()
+	}
+	return false
+}
+
+func (a *App) exec(ctx context.Context, prompt promptKind, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%w: empty command", errInvalidCommand)
 	}
@@ -181,16 +218,18 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 		}
 	}
 	req := &execRequest{
-		line: shellwords.Join(args),
-		done: make(chan error, 1),
+		prompt: prompt,
+		line:   shellwords.Join(args),
+		done:   make(chan error, 1),
 	}
 	if utf8.RuneCountInString(req.line) > terminal.MaxLineLength {
 		return fmt.Errorf("%w: command too long", errInvalidCommand)
 	}
 	a.guiMu.Lock()
-	// atPrompt is checked first: Run sets a.term before it sets atPrompt,
-	// so a.term is the current terminal when atPrompt is true.
-	if !a.atPrompt.Load() || a.inShell.Load() || a.term == nil || a.execReq != nil {
+	// The prompt is checked first: Run sets a.term before it sets atPrompt,
+	// and before it runs the sftp command, so a.term is the current
+	// terminal when the app is at a prompt.
+	if !a.atPromptKind(prompt) || a.term == nil || a.execReq != nil {
 		a.guiMu.Unlock()
 		return ErrBusy
 	}
@@ -259,29 +298,53 @@ func (a *App) openGUI() {
 	)
 }
 
-// takeExecRequest is called by the command loop after it reads line. It
-// returns the pending Exec request if line is the request's command.
-func (a *App) takeExecRequest(line string, readErr error) *execRequest {
+// takeExecRequest is called by the command loop of prompt after it reads line.
+// It returns the pending Exec request if line is the request's command. It
+// returns skip=true if line must not run: it is the command of a request for
+// another prompt. That can't happen when each loop cancels its requests when
+// it ends, see cancelExecRequest, but a command must never run at the wrong
+// prompt.
+func (a *App) takeExecRequest(prompt promptKind, line string, readErr error) (req *execRequest, skip bool) {
 	a.guiMu.Lock()
 	defer a.guiMu.Unlock()
-	req := a.execReq
+	req = a.execReq
 	a.execReq = nil
 	if req == nil {
-		return nil
+		return nil, false
 	}
 	// If the queued line is still there, the user typed this line first,
 	// and the queued line must not run later. When the user typed the same
 	// command, it is fine to report its result to the request.
 	a.term.DropInjected()
 	if readErr != nil {
-		req.done <- readErr
-		return nil
+		// The command didn't run.
+		req.done <- fmt.Errorf("%w: %w", ErrBusy, readErr)
+		return nil, false
 	}
 	if line != req.line {
 		req.done <- ErrBusy
-		return nil
+		return nil, false
 	}
-	return req
+	if req.prompt != prompt {
+		req.done <- ErrBusy
+		return nil, true
+	}
+	return req, false
+}
+
+// cancelExecRequest cancels the pending Exec request for prompt, if any, and
+// its queued line. The command loop of prompt calls it when it ends, so that
+// the line can't be read by another prompt.
+func (a *App) cancelExecRequest(prompt promptKind) {
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
+	req := a.execReq
+	if req == nil || req.prompt != prompt {
+		return
+	}
+	a.execReq = nil
+	a.term.DropInjected()
+	req.done <- ErrBusy
 }
 
 // SetChangeListener sets f to be called with a new snapshot of the state when
@@ -373,6 +436,7 @@ func (a *App) State() GUIState {
 	state.Version = a.cfg.Version
 	state.PersistLocked = a.cfg.Persist != nil
 	state.Agent = GUIAgent{Keys: []GUIAgentKey{}}
+	state.SFTP = a.sftpSnapshot()
 
 	inAgent := make(map[string]bool)
 	if kr, ok := globalAgent.(*keyRing); ok {
@@ -489,10 +553,12 @@ func (a *App) dataState() GUIState {
 
 // GUIBridge returns the javascript functions that the graphical panel uses:
 //
-//   - exec(argv): runs a command, see Exec. It returns a Promise that is
-//     rejected with the command's error. The error's notRun property is true
-//     when the command didn't run, e.g. because another command is running.
-//     These errors are not shown in the terminal.
+//   - exec(argv, prompt): runs a command, see Exec. prompt is optional: with
+//     'sftp', the command runs at the sftp> prompt of the tab's sftp session,
+//     see ExecSFTP. It returns a Promise that is rejected with the command's
+//     error. The error's notRun property is true when the command didn't run,
+//     e.g. because another command is running. These errors are not shown in
+//     the terminal.
 //   - onChange(cb): calls cb(state) when the state may have changed, see
 //     SetChangeListener. It returns a function that unregisters cb.
 //   - onPrompt(cb): calls cb(request, signal) to answer the prompts of the
@@ -509,7 +575,7 @@ func (a *App) dataState() GUIState {
 func (a *App) GUIBridge() (funcs map[string]any, release func()) {
 	exec := js.FuncOf(func(this js.Value, args []js.Value) any {
 		var argv []string
-		if len(args) == 1 && args[0].InstanceOf(jsutil.Array) {
+		if len(args) >= 1 && args[0].InstanceOf(jsutil.Array) {
 			for i := range args[0].Length() {
 				v := args[0].Index(i)
 				if v.Type() != js.TypeString {
@@ -519,16 +585,29 @@ func (a *App) GUIBridge() (funcs map[string]any, release func()) {
 				argv = append(argv, v.String())
 			}
 		}
+		prompt, promptOK := promptMain, true
+		if len(args) >= 2 && !args[1].IsUndefined() {
+			switch {
+			case args[1].Type() == js.TypeString && args[1].String() == "sftp":
+				prompt = promptSFTP
+			case args[1].Type() == js.TypeString && args[1].String() == "sshterm":
+			default:
+				promptOK = false
+			}
+		}
 		var cb js.Func
 		cb = js.FuncOf(func(this js.Value, args []js.Value) any {
 			cb.Release()
 			resolve, reject := args[0], args[1]
 			go func() {
 				var err error
-				if len(argv) == 0 {
+				switch {
+				case len(argv) == 0:
 					err = fmt.Errorf("%w: expected an array of strings", errInvalidCommand)
-				} else {
-					err = a.Exec(context.Background(), argv)
+				case !promptOK:
+					err = fmt.Errorf("%w: unknown prompt", errInvalidCommand)
+				default:
+					err = a.exec(context.Background(), prompt, argv)
 				}
 				if err == nil {
 					resolve.Invoke()

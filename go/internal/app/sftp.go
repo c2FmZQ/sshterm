@@ -30,11 +30,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall/js"
 	"time"
@@ -118,6 +120,76 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	}
 	homeDir := cwd
 	lastDir := cwd
+
+	// The session's state for the graphical panel, see GUISFTP.
+	a.sftpMu.Lock()
+	a.sftpState = &GUISFTP{Target: target, Home: homeDir, Entries: []GUIFileEntry{}}
+	a.sftpMu.Unlock()
+	defer func() {
+		// No new command can be queued for the sftp> prompt, and the
+		// one that is queued, if any, must not be read by another
+		// prompt.
+		a.sftpAtPrompt.Store(false)
+		a.cancelExecRequest(promptSFTP)
+		a.sftpMu.Lock()
+		a.sftpState = nil
+		a.sftpGen++
+		a.sftpMu.Unlock()
+		a.notifyChange()
+	}()
+	// relist reads the entries of the session's current directory, as the
+	// state has it, in the background, when the GUI is on. It may be called
+	// by any goroutine.
+	relist := func() {
+		if !a.guiEnabled() {
+			return
+		}
+		a.sftpMu.Lock()
+		if a.sftpState == nil {
+			a.sftpMu.Unlock()
+			return
+		}
+		a.sftpGen++
+		gen := a.sftpGen
+		s := *a.sftpState
+		s.Loading = true
+		a.sftpState = &s
+		dir := s.Cwd
+		a.sftpMu.Unlock()
+		a.notifyChange()
+		go func() {
+			entries, truncated, err := sftpListing(ctx, client, dir)
+			a.sftpMu.Lock()
+			// The state changed since, e.g. because of another
+			// command, or the session ended.
+			if a.sftpGen != gen || a.sftpState == nil {
+				a.sftpMu.Unlock()
+				return
+			}
+			s := *a.sftpState
+			s.Loading = false
+			s.Dir = dir
+			s.Entries, s.Truncated, s.Error = entries, truncated, ""
+			if err != nil {
+				s.Entries, s.Truncated, s.Error = []GUIFileEntry{}, false, termsafe.Text(err.Error())
+			}
+			a.sftpState = &s
+			a.sftpMu.Unlock()
+			a.notifyChange()
+		}()
+	}
+	// refreshState updates the session's state after a command, and reads
+	// the entries of cwd. Only the command loop calls it: cwd is its own.
+	refreshState := func() {
+		a.sftpMu.Lock()
+		s := *a.sftpState
+		s.Cwd = cwd
+		s.CwdSafe = safePath(cwd) && safePath(homeDir)
+		a.sftpState = &s
+		a.sftpMu.Unlock()
+		a.notifyChange()
+		relist()
+	}
 	var prompt string
 	setPrompt := func() {
 		dir := cwd
@@ -331,8 +403,18 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 		{
 			Name:            "mv",
 			Usage:           "Rename a file",
-			UsageText:       "mv <oldname> <newname>\nmv <name> [<name>...] <directory>",
+			UsageText:       "mv [-n] <oldname> <newname>\nmv [-n] <name> [<name>...] <directory>\nmv -T [-n] <oldname> <newname>",
 			HideHelpCommand: true,
+			Flags: []cli.Flag{
+				&cli.BoolFlag{
+					Name:  "T",
+					Usage: "Treat the destination as a name, never as a directory to move into.",
+				},
+				&cli.BoolFlag{
+					Name:  "n",
+					Usage: "Don't replace an existing destination.",
+				},
+			},
 			Action: func(ctx *cli.Context) error {
 				args := expandArgs(ctx.Args().Slice())
 				if len(args) < 2 {
@@ -341,31 +423,40 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				}
 				dest := args[len(args)-1]
 				files := args[:len(args)-1]
-				if st, err := client.Stat(resolve(dest)); err == nil && st.IsDir() {
-					var e []error
-					for _, f := range files {
-						if f == "" {
-							continue
-						}
-						src := resolve(f)
-						dst := path.Join(resolve(dest), path.Base(src))
-						if err := client.Rename(src, dst); err != nil {
-							e = append(e, fmt.Errorf("%q -> %q: %w", src, dst, err))
-							continue
+				rename := func(src, dst string) error {
+					// The check and the rename are separate requests:
+					// this is only best effort. Some servers, e.g.
+					// OpenSSH's, never replace a file anyway.
+					if ctx.Bool("n") {
+						if _, err := client.Lstat(dst); err == nil {
+							return fmt.Errorf("%q -> %q: %w", src, dst, fs.ErrExist)
 						}
 					}
-					return errors.Join(e...)
+					if err := client.Rename(src, dst); err != nil {
+						return fmt.Errorf("%q -> %q: %w", src, dst, err)
+					}
+					return nil
+				}
+				if !ctx.Bool("T") {
+					if st, err := client.Stat(resolve(dest)); err == nil && st.IsDir() {
+						var e []error
+						for _, f := range files {
+							if f == "" {
+								continue
+							}
+							src := resolve(f)
+							if err := rename(src, path.Join(resolve(dest), path.Base(src))); err != nil {
+								e = append(e, err)
+							}
+						}
+						return errors.Join(e...)
+					}
 				}
 				if len(files) > 1 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
 				}
-				src := resolve(files[0])
-				dst := resolve(dest)
-				if err := client.Rename(src, dst); err != nil {
-					return fmt.Errorf("%q -> %q: %w", src, dst, err)
-				}
-				return nil
+				return rename(resolve(files[0]), resolve(dest))
 			},
 		},
 		{
@@ -726,11 +817,25 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 		event.Call("preventDefault")
 		event.Call("stopPropagation")
 		files := jsutil.AcceptFileDrop(event)
+		// The files go to the current directory as the state has it,
+		// i.e. the one that the panel shows. cwd belongs to the command
+		// loop.
+		a.sftpMu.Lock()
+		var dir string
+		if a.sftpState != nil {
+			dir = a.sftpState.Cwd
+		}
+		a.sftpMu.Unlock()
+		if dir == "" {
+			return nil
+		}
 		go func() {
+			// The panel shows the new files, even after an error.
+			defer relist()
 			a.term.Printf("\n")
 			for _, f := range files {
 				a.term.Printf("%s ", f.Name)
-				if err := a.sftpUploadFile(client, f, path.Join(cwd, path.Base(f.Name))); err != nil {
+				if err := a.sftpUploadFile(client, f, path.Join(dir, path.Base(f.Name))); err != nil {
 					a.term.Errorf("drop: %s", termsafe.Text(err.Error()))
 					return
 				}
@@ -744,17 +849,12 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	defer a.cfg.Term.Get("element").Call("removeEventListener", "dragover", dragoverHandler)
 	defer a.cfg.Term.Get("element").Call("removeEventListener", "drop", dropHandler)
 
-	for {
-		line, err := t.ReadLine()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
+	// runLine runs a command line. It returns the command's error, which is
+	// also shown in the terminal, and whether the session ends.
+	runLine := func(line string) (cmdErr error, exit bool) {
 		pArgs, _ := shellwords.Parse(line, shellwords.QuoteWild())
 		if len(pArgs) == 0 {
-			continue
+			return nil, false
 		}
 		pArgs[0] = shellwords.UnquoteWild(pArgs[0])
 		switch name := pArgs[0]; name {
@@ -768,30 +868,68 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				fmt.Fprintf(t, "  %*s - %s\n", -maxLen, c.Name, c.Usage)
 			}
 			fmt.Fprintf(t, "Run any command with --help for more details.\n")
+			return nil, false
 
 		case "debug":
 			args := append([]string{pArgs[0]}, expandArgs(pArgs[1:])...)
 			fmt.Fprintf(t, "cmdline parsing: %q -> %q\n", pArgs, args)
+			return nil, false
 
 		case "exit", "quit", "bye":
-			return nil
+			return nil, true
 
 		default:
 			cmd, ok := commandMap[name]
 			if !ok {
 				fmt.Fprintf(t, "Unknown command %q. Try \"help\"\n", name)
-				continue
+				return fmt.Errorf("unknown command %q", name), false
 			}
 			jsutil.TryCatch(
 				func() { // try
 					if err := cmd.RunContext(ctx, pArgs); err != nil {
 						fmt.Fprintf(t, "%s\n", termsafe.Text(err.Error()))
+						cmdErr = err
 					}
 				},
 				func(err any) { // catch
 					fmt.Fprintf(t, "%T %v\n", err, err)
+					cmdErr = fmt.Errorf("%v", err)
 				},
 			)
+			return cmdErr, false
+		}
+	}
+
+	refreshState()
+	for {
+		// Lines that the graphical panel queues with ExecSFTP are read
+		// like typed lines, but only here, see ReadCommandLineWith.
+		a.sftpAtPrompt.Store(true)
+		a.notifyChange()
+		line, err := a.term.ReadCommandLineWith(t.ReadLine)
+		a.sftpAtPrompt.Store(false)
+		a.notifyChange()
+		req, skip := a.takeExecRequest(promptSFTP, line, err)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if skip {
+			continue
+		}
+		cmdErr, exit := runLine(line)
+		// The state has the command's changes before ExecSFTP returns,
+		// e.g. the new Cwd, or Loading.
+		if !exit {
+			refreshState()
+		}
+		if req != nil {
+			req.done <- cmdErr
+		}
+		if exit {
+			return nil
 		}
 	}
 }
@@ -839,4 +977,66 @@ func percent(n, total int64) int64 {
 		return 100
 	}
 	return min(max(100*n/total, 0), 100)
+}
+
+// sftpSnapshot returns a copy of the state of the sftp session that runs in
+// the tab, or nil if there is none.
+func (a *App) sftpSnapshot() *GUISFTP {
+	a.sftpMu.Lock()
+	defer a.sftpMu.Unlock()
+	if a.sftpState == nil {
+		return nil
+	}
+	// The entries are never changed after they are set: they can be
+	// shared.
+	s := *a.sftpState
+	s.Ready = a.sftpAtPrompt.Load() && a.cfg.AutoConnect == nil
+	return &s
+}
+
+// sftpListing returns the entries of dir for GUISFTP, see fileEntries, with
+// their links resolved.
+func sftpListing(ctx context.Context, client *sftp.Client, dir string) (entries []GUIFileEntry, truncated bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	infos, err := client.ReadDirContext(ctx, dir)
+	if err != nil {
+		return nil, false, err
+	}
+	entries, truncated = fileEntries(infos, maxSFTPEntries)
+
+	// Each link needs two requests. They run concurrently, a few at a
+	// time, so that a directory with many links doesn't take a round trip
+	// per request. ReadLink and Stat don't take a context: after the
+	// timeout, the requests that are already sent are still waited for,
+	// until the server answers or the session ends. Their results are only
+	// shown.
+	sem := make(chan struct{}, 16)
+	var wg sync.WaitGroup
+	for i := range entries {
+		e := &entries[i]
+		// The name of an unsafe entry isn't used, e.g. "../x".
+		if e.Type != "link" || !e.Safe {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			p := path.Join(dir, e.Name)
+			if target, err := client.ReadLink(p); err == nil {
+				e.Link = termsafe.Name(target)
+			}
+			if st, err := client.Stat(p); err == nil {
+				e.LinkType = fileType(st.Mode())
+			}
+		}()
+	}
+	wg.Wait()
+	return entries, truncated, nil
 }

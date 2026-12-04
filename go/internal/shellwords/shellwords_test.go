@@ -26,6 +26,7 @@
 package shellwords
 
 import (
+	"path"
 	"reflect"
 	"testing"
 )
@@ -103,7 +104,7 @@ func TestWild(t *testing.T) {
 		{"var --bar=`baz`", []string{`var`, "--bar=`baz`"}, []string{`var`, "--bar=`baz`"}},
 		{`var "--bar=\"baz'"`, []string{`var`, `--bar="baz'`}, []string{`var`, `"--bar=\"baz'"`}},
 		{`var "--bar=\'baz\'"`, []string{`var`, `--bar='baz'`}, []string{`var`, `"--bar=\'baz\'"`}},
-		{`var --bar='\'`, []string{`var`, `--bar=\`}, []string{`var`, `--bar='\'`}},
+		{`var --bar='\'`, []string{`var`, `--bar=\\`}, []string{`var`, `--bar='\'`}},
 		{`var "--bar baz"`, []string{`var`, `--bar baz`}, []string{`var`, `"--bar baz"`}},
 		{`var --"bar baz"`, []string{`var`, `--bar baz`}, []string{`var`, `--"bar baz"`}},
 		{`var  --"bar baz"`, []string{`var`, `--bar baz`}, []string{`var`, `--"bar baz"`}},
@@ -115,14 +116,19 @@ func TestWild(t *testing.T) {
 		{`a '   '`, []string{`a`, `   `}, []string{`a`, `'   '`}},
 		{"foo bar\\  ", []string{`foo`, `bar `}, []string{`foo`, `bar\ `}},
 		{`foo "" bar ''`, []string{`foo`, ``, `bar`, ``}, []string{`foo`, `""`, `bar`, `''`}},
-		{`foo \\`, []string{`foo`, `\`}, []string{`foo`, `\\`}},
+		{`foo \\`, []string{`foo`, `\\`}, []string{`foo`, `\\`}},
 		{`foo \& bar`, []string{`foo`, `&`, `bar`}, []string{`foo`, `\&`, `bar`}},
 		{`sh -c "printf 'Hello\tworld\n'"`, []string{`sh`, `-c`, "printf 'Hello\tworld\n'"}, []string{`sh`, `-c`, `"printf 'Hello\tworld\n'"`}},
 
 		{`ls *`, []string{`ls`, `*`}, []string{`ls`, `*`}},
 		{`ls "*"`, []string{`ls`, `\*`}, []string{`ls`, `"*"`}},
 		{`ls "\*"`, []string{`ls`, `\*`}, []string{`ls`, `"\*"`}},
-		{`ls '\*'`, []string{`ls`, `\\*`}, []string{`ls`, `'\*'`}},
+		{`ls '\*'`, []string{`ls`, `\\\*`}, []string{`ls`, `'\*'`}},
+		{`ls 'a\b'`, []string{`ls`, `a\\b`}, []string{`ls`, `'a\b'`}},
+		{`ls "a\\b"`, []string{`ls`, `a\\b`}, []string{`ls`, `"a\\b"`}},
+		{`ls a\\b`, []string{`ls`, `a\\b`}, []string{`ls`, `a\\b`}},
+		{`ls a\b`, []string{`ls`, `ab`}, []string{`ls`, `a\b`}},
+		{`ls foo\`, []string{`ls`, `foo\\`}, []string{`ls`, `foo\`}},
 		{`ls "foo*"`, []string{`ls`, `foo\*`}, []string{`ls`, `"foo*"`}},
 		{`ls foo*`, []string{`ls`, `foo*`}, []string{`ls`, `foo*`}},
 		{`foo*[a-b]?`, []string{`foo*[a-b]?`}, []string{`foo*[a-b]?`}},
@@ -150,7 +156,8 @@ func TestUnquoteWild(t *testing.T) {
 		{`foo*`, `foo*`},
 		{`foo\*`, `foo*`},
 		{`foo\`, `foo\`},
-		{`foo\\*`, `foo\\*`},
+		{`foo\\*`, `foo\*`},
+		{`a\\b`, `a\b`},
 		{`foo\*\?\[`, `foo*?[`},
 	} {
 		if got, want := UnquoteWild(tc.line), tc.expected; got != want {
@@ -176,5 +183,41 @@ func TestJoin(t *testing.T) {
 	}
 	if got, want := Join([]string{"ep", "add", "my ep", "./websocket"}), `ep add 'my ep' ./websocket`; got != want {
 		t.Errorf("Join() = %q, want %q", got, want)
+	}
+}
+
+// hostileNames are file names that a command built with Join must address
+// literally, and only them.
+var hostileNames = []string{
+	"plain", "ab", `a\b`, `a\`, `\`, `\\`, "x", "*", "?", "[x]", "[", "]",
+	`\*`, `*\`, "~", "~x", "-R", "--", "it's", `"dq"`, " sp ", "a b",
+	"tab\there", "$HOME", "a;b", "éàü", "日本",
+}
+
+// With QuoteWild, an argument that Join quoted is a glob pattern that matches
+// only the original string, and UnquoteWild returns that string. This is what
+// the sftp client relies on: it globs every argument, and uses the argument
+// as is when nothing matches.
+func TestJoinQuoteWildRoundTrip(t *testing.T) {
+	for _, name := range hostileNames {
+		args, _ := Parse(Join([]string{"rm", name}), QuoteWild())
+		if len(args) != 2 {
+			t.Errorf("Parse(Join(%q)) = %q, want 2 args", name, args)
+			continue
+		}
+		pattern := args[1]
+		if got := UnquoteWild(pattern); got != name {
+			t.Errorf("UnquoteWild(%q) = %q, want %q", pattern, got, name)
+		}
+		for _, other := range hostileNames {
+			matched, err := path.Match(pattern, other)
+			if err != nil {
+				t.Errorf("path.Match(%q, %q): %v", pattern, other, err)
+				continue
+			}
+			if want := other == name; matched != want {
+				t.Errorf("path.Match(%q, %q) = %v, want %v (name %q)", pattern, other, matched, want, name)
+			}
+		}
 	}
 }

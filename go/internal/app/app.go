@@ -79,9 +79,10 @@ func New(cfg *Config) (*App, error) {
 			Keys:        make(map[string]*key),
 			Params:      make(map[string]any),
 		},
-		inShell:  new(atomic.Bool),
-		atPrompt: new(atomic.Bool),
-		changeCh: make(chan struct{}, 1),
+		inShell:      new(atomic.Bool),
+		atPrompt:     new(atomic.Bool),
+		sftpAtPrompt: new(atomic.Bool),
+		changeCh:     make(chan struct{}, 1),
 	}
 	app.commands = []*cli.App{
 		{
@@ -164,9 +165,18 @@ type App struct {
 	commands     []*cli.App
 	streamHelper *jsutil.StreamHelper
 
-	inShell    *atomic.Bool
-	atPrompt   *atomic.Bool
-	presetDone bool
+	inShell  *atomic.Bool
+	atPrompt *atomic.Bool
+	// sftpAtPrompt is set while an sftp session waits at its sftp> prompt.
+	sftpAtPrompt *atomic.Bool
+	presetDone   bool
+
+	// sftpMu protects sftpState, the state of the sftp session that runs
+	// in this tab, if any, and sftpGen, which identifies the last time
+	// that the session's directory was read.
+	sftpMu    sync.Mutex
+	sftpState *GUISFTP
+	sftpGen   int
 
 	// cmdMu is held while a command runs, and while dataState reads the
 	// data.
@@ -527,9 +537,12 @@ func (a *App) Run() error {
 		line, err := t.ReadCommandLine()
 		a.atPrompt.Store(false)
 		a.notifyChange()
-		req := a.takeExecRequest(line, err)
+		req, skip := a.takeExecRequest(promptMain, line, err)
 		if err != nil {
 			return err
+		}
+		if skip {
+			continue
 		}
 		a.cmdMu.Lock()
 		cmdErr := a.runCommandLine(line, req != nil, shortcuts, commandMap)
