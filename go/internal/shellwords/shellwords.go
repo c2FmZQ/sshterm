@@ -94,17 +94,22 @@ func numericEscape(rs []rune) ([]byte, int) {
 	if n == 0 || len(rs) < 1+n {
 		return nil, 0
 	}
-	v, err := strconv.ParseUint(string(rs[1:1+n]), 16, 32)
+	// n hex digits: at most 4n bits.
+	v, err := strconv.ParseUint(string(rs[1:1+n]), 16, 4*n)
 	if err != nil {
 		return nil, 0
 	}
 	if rs[0] == 'x' {
 		return []byte{byte(v)}, 1 + n
 	}
-	if !utf8.ValidRune(rune(v)) {
+	if v > utf8.MaxRune {
 		return nil, 0
 	}
-	return utf8.AppendRune(nil, rune(v)), 1 + n
+	r := rune(v)
+	if !utf8.ValidRune(r) {
+		return nil, 0
+	}
+	return utf8.AppendRune(nil, r), 1 + n
 }
 
 // Parse splits line into arguments, like a shell: spaces separate them,

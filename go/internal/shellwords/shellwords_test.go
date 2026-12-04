@@ -164,6 +164,8 @@ func TestParseEscapes(t *testing.T) {
 		{`"a\u200bb" "\x1b[31m" "\xff" "\U0001F600" "\a\b\f\r\v\t\n" "\"\\"`, []string{"a\u200bb", "\x1b[31m", "\xff", "\U0001F600", "\a\b\f\r\v\t\n", `"\`}},
 		// Incomplete or invalid escapes are the letter, as before.
 		{`"\u20" "\xz1" "\ud800" "\q"`, []string{"u20", "xz1", "ud800", "q"}},
+		// Past the last code point, also as an int32, and signs.
+		{`"\U0010ffff" "\U00110000" "\U80000000" "\UFFFFFFFF" "\x+f" "\u-041"`, []string{"\U0010ffff", "U00110000", "U80000000", "UFFFFFFFF", "x+f", "u-041"}},
 		// Outside quotes, only \t and \n, as before.
 		{`a\bc \u200b x\ty`, []string{"abc", "u200b", "x\ty"}},
 		// In single quotes, nothing.
