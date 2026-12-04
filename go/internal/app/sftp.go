@@ -121,7 +121,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	var prompt string
 	setPrompt := func() {
 		dir := cwd
-		if strings.HasPrefix(dir, homeDir) {
+		if dir == homeDir {
+			dir = "~"
+		} else if homeDir != "/" && strings.HasPrefix(dir, homeDir+"/") {
 			dir = "~" + dir[len(homeDir):]
 		}
 		prompt = fmt.Sprintf("\x1b[1;34m%s\x1b[1;32m sftp> \x1b[0m", termsafe.Name(dir))
@@ -129,32 +131,41 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	}
 	setPrompt()
 
-	joinPath := func(a string, b ...string) string {
-		base := path.Clean(a)
-		for _, bb := range b {
-			bb = path.Clean(bb)
-			if bb == "~" {
-				base = homeDir
-				continue
-			}
-			if strings.HasPrefix(bb, "~/") {
-				base = path.Join(homeDir, bb[2:])
-				continue
-			}
-			if strings.HasPrefix(bb, "/") {
-				base = bb
-				continue
-			}
-			base = path.Clean(path.Join(base, bb))
+	// resolve returns the absolute path of name, a path that the user typed
+	// or that expandArgs returned. Only a name that is "~", or that starts
+	// with "~/", as given, is in the home directory: "./~" is the file
+	// named "~" in the current directory.
+	resolve := func(name string) string {
+		switch {
+		case name == "~":
+			return homeDir
+		case strings.HasPrefix(name, "~/"):
+			return path.Join(homeDir, name[2:])
+		case path.IsAbs(name):
+			return path.Clean(name)
+		default:
+			return path.Join(cwd, name)
 		}
-		return base
+	}
+
+	// relName returns name, an absolute path, relative to the current
+	// directory if it is in it, in a form that resolve maps back to name.
+	relName := func(name string) string {
+		rel, ok := strings.CutPrefix(name, cwd+"/")
+		if !ok {
+			return name
+		}
+		if rel == "~" || strings.HasPrefix(rel, "~/") {
+			return "./" + rel
+		}
+		return rel
 	}
 
 	expandArgs := func(in []string) []string {
 		var out []string
 		for _, pa := range in {
 			dirOnly := strings.HasSuffix(pa, "/")
-			matches, err := client.Glob(joinPath(cwd, pa))
+			matches, err := client.Glob(resolve(pa))
 			if err != nil {
 				out = append(out, shellwords.UnquoteWild(pa))
 				continue
@@ -164,12 +175,12 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				if dirOnly {
 					if st, err := client.Stat(m); err == nil && st.IsDir() {
 						count++
-						out = append(out, strings.TrimPrefix(m+"/", cwd+"/"))
+						out = append(out, relName(m+"/"))
 					}
 					continue
 				}
 				count++
-				out = append(out, strings.TrimPrefix(m, cwd+"/"))
+				out = append(out, relName(m))
 			}
 			if count == 0 {
 				out = append(out, shellwords.UnquoteWild(pa))
@@ -202,14 +213,14 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					setPrompt()
 					return nil
 				}
-				st, err := client.Stat(joinPath(cwd, dir))
+				st, err := client.Stat(resolve(dir))
 				if err != nil {
 					return err
 				}
 				if !st.IsDir() {
 					return fmt.Errorf("%s is not a directory", dir)
 				}
-				realDir, err := client.RealPath(joinPath(cwd, dir))
+				realDir, err := client.RealPath(resolve(dir))
 				if err != nil {
 					return err
 				}
@@ -254,9 +265,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				for _, dir := range args {
 					var err error
 					if ctx.Bool("p") {
-						err = client.MkdirAll(joinPath(cwd, dir))
+						err = client.MkdirAll(resolve(dir))
 					} else {
-						err = client.Mkdir(joinPath(cwd, dir))
+						err = client.Mkdir(resolve(dir))
 					}
 					if err != nil {
 						e = append(e, fmt.Errorf("%q: %w", dir, err))
@@ -278,7 +289,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				}
 				var e []error
 				for _, dir := range args {
-					if err := client.RemoveDirectory(joinPath(cwd, dir)); err != nil {
+					if err := client.RemoveDirectory(resolve(dir)); err != nil {
 						e = append(e, fmt.Errorf("%q: %w", dir, err))
 					}
 				}
@@ -306,9 +317,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				for _, dir := range args {
 					var err error
 					if ctx.Bool("R") {
-						err = client.RemoveAll(joinPath(cwd, dir))
+						err = client.RemoveAll(resolve(dir))
 					} else {
-						err = client.Remove(joinPath(cwd, dir))
+						err = client.Remove(resolve(dir))
 					}
 					if err != nil {
 						e = append(e, fmt.Errorf("%q: %w", dir, err))
@@ -330,14 +341,14 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				}
 				dest := args[len(args)-1]
 				files := args[:len(args)-1]
-				if st, err := client.Stat(joinPath(cwd, dest)); err == nil && st.IsDir() {
+				if st, err := client.Stat(resolve(dest)); err == nil && st.IsDir() {
 					var e []error
 					for _, f := range files {
 						if f == "" {
 							continue
 						}
-						src := joinPath(cwd, f)
-						dst := joinPath(cwd, dest, path.Base(src))
+						src := resolve(f)
+						dst := path.Join(resolve(dest), path.Base(src))
 						if err := client.Rename(src, dst); err != nil {
 							e = append(e, fmt.Errorf("%q -> %q: %w", src, dst, err))
 							continue
@@ -349,8 +360,8 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					cli.ShowSubcommandHelp(ctx)
 					return nil
 				}
-				src := joinPath(cwd, files[0])
-				dst := joinPath(cwd, dest)
+				src := resolve(files[0])
+				dst := resolve(dest)
 				if err := client.Rename(src, dst); err != nil {
 					return fmt.Errorf("%q -> %q: %w", src, dst, err)
 				}
@@ -374,7 +385,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				}
 				var e []error
 				for _, f := range args[1:] {
-					if err := client.Chmod(joinPath(cwd, f), os.FileMode(mode&0o1777)); err != nil {
+					if err := client.Chmod(resolve(f), os.FileMode(mode&0o1777)); err != nil {
 						e = append(e, err)
 					}
 				}
@@ -401,9 +412,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				oldName := args[0]
 				newName := args[1]
 				if ctx.Bool("s") {
-					return client.Symlink(oldName, joinPath(cwd, newName))
+					return client.Symlink(oldName, resolve(newName))
 				}
-				return client.Link(joinPath(cwd, oldName), joinPath(cwd, newName))
+				return client.Link(resolve(oldName), resolve(newName))
 			},
 		},
 		{
@@ -420,7 +431,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				}
 				dest := cwd
 				if len(args) == 1 {
-					dest = joinPath(cwd, args[0])
+					dest = resolve(args[0])
 				}
 				isDir := false
 				if st, err := client.Stat(dest); err == nil && st.IsDir() {
@@ -431,9 +442,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					fmt.Fprintf(t, "%s ", f.Name)
 					var fn string
 					if isDir {
-						fn = joinPath(cwd, dest, path.Base(f.Name))
+						fn = path.Join(dest, path.Base(f.Name))
 					} else {
-						fn = joinPath(cwd, dest)
+						fn = dest
 					}
 					if err := a.sftpUploadFile(client, f, fn); err != nil {
 						return err
@@ -490,7 +501,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					return nil
 				}
 				for _, f := range args {
-					if err := get(joinPath(cwd, f)); err != nil {
+					if err := get(resolve(f)); err != nil {
 						return err
 					}
 				}
@@ -519,7 +530,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				}
 				var files, dirs []file
 				for _, arg := range args {
-					info, err := client.Lstat(joinPath(cwd, arg))
+					info, err := client.Lstat(resolve(arg))
 					if err != nil {
 						fmt.Fprintf(t, "%q: %s\n", arg, termsafe.Text(err.Error()))
 						continue
@@ -543,7 +554,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					for _, f := range files {
 						var extra string
 						if f.Mode()&os.ModeSymlink != 0 {
-							if link, err := client.ReadLink(joinPath(cwd, f.name)); err == nil {
+							if link, err := client.ReadLink(resolve(f.name)); err == nil {
 								extra = " -> " + termsafe.Name(link)
 							}
 						}
@@ -599,7 +610,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 						fmt.Fprintf(t, "%s:\n", termsafe.Name(d.name))
 					}
 					var files []file
-					ll, err := client.ReadDirContext(ctx.Context, joinPath(cwd, d.name))
+					ll, err := client.ReadDirContext(ctx.Context, resolve(d.name))
 					if err != nil {
 						fmt.Fprintf(t, "%q: %s\n", d.name, termsafe.Text(err.Error()))
 						continue
@@ -663,7 +674,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				if strings.HasPrefix(last, "~/") && strings.HasPrefix(name, homeDir+"/") {
 					name = "~" + name[len(homeDir):]
 				} else if !strings.HasPrefix(last, "/") {
-					name = strings.TrimPrefix(name, cwd+"/")
+					name = relName(name)
 				}
 				if f.IsDir() {
 					name += "/"
@@ -719,7 +730,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			a.term.Printf("\n")
 			for _, f := range files {
 				a.term.Printf("%s ", f.Name)
-				if err := a.sftpUploadFile(client, f, joinPath(cwd, path.Base(f.Name))); err != nil {
+				if err := a.sftpUploadFile(client, f, path.Join(cwd, path.Base(f.Name))); err != nil {
 					a.term.Errorf("drop: %s", termsafe.Text(err.Error()))
 					return
 				}
