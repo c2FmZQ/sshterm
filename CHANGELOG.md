@@ -12,6 +12,7 @@
 * `sftp`: `chmod` takes symbolic modes, e.g. `chmod g+w,o-rwx file`, like chmod(1)'s, without umask.
 * `sftp`: add `mv -T`, which always renames, never moves into a directory, and `mv -n`, which never replaces an existing file.
 * Add `set shortcuts [on|off|toggle]` to turn off all the keyboard shortcuts, e.g. when they interfere with an application, and `"shortcuts": false` in `config.json` to turn them off by default.
+* Change the default ECDSA key size from 256 bits (P-256) to 384 bits (P-384).
 
 ### :lock: Security fixes
 

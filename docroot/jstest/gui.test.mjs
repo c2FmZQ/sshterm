@@ -935,7 +935,7 @@ test('generate a key', async t => {
     await expectRun(app, () => button(d, 'Generate').click(), want);
   };
   await generate([['name', 'k1']], ['keys', 'generate', '--type=ed25519', 'k1']);
-  await generate([['name', 'k2'], ['type', 'ecdsa']], ['keys', 'generate', '--type=ecdsa', '--bits=256', 'k2']);
+  await generate([['name', 'k2'], ['type', 'ecdsa']], ['keys', 'generate', '--type=ecdsa', '--bits=384', 'k2']);
   await generate([['name', 'k3'], ['type', 'ecdsa'], ['ecdsaBits', '521']], ['keys', 'generate', '--type=ecdsa', '--bits=521', 'k3']);
   await generate([['name', 'k4'], ['type', 'rsa']], ['keys', 'generate', '--type=rsa', '--bits=3072', 'k4']);
   await generate([['name', 'k5'], ['type', 'ecdsa-sk'], ['resident', true], ['idp', 'https://idp.example.com']],
