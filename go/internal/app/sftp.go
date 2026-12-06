@@ -33,13 +33,14 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall/js"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pkg/sftp"
 	"github.com/urfave/cli/v2"
@@ -47,6 +48,7 @@ import (
 
 	"github.com/c2FmZQ/sshterm/internal/jsutil"
 	"github.com/c2FmZQ/sshterm/internal/shellwords"
+	"github.com/c2FmZQ/sshterm/internal/terminal"
 	"github.com/c2FmZQ/sshterm/internal/termsafe"
 )
 
@@ -113,6 +115,27 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 
 	raw := a.term.Raw()
 
+	// Ctrl-C at the sftp> prompt clears the line, like in a shell. This
+	// handler runs before the command's, see ctrlC, which would submit
+	// the line, and end the session: that is what Ctrl-C does while a
+	// command runs, the only way to interrupt a transfer. Once a line is
+	// submitted, Ctrl-C is for its command, even before the loop reads it:
+	// submitted is set when Enter is typed at the prompt.
+	var submitted atomic.Bool
+	defer a.term.OnData(func(k string) any {
+		if !a.sftpAtPrompt.Load() {
+			return nil
+		}
+		if k == "\x03" && !submitted.Load() {
+			// The end of the line, then erase to its start.
+			return "\x05\x15"
+		}
+		if strings.ContainsAny(k, "\r\n") {
+			submitted.Store(true)
+		}
+		return nil
+	})()
+
 	t := term.NewTerminal(raw, "sftp> ")
 	cwd, err := client.Getwd()
 	if err != nil {
@@ -121,9 +144,19 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	homeDir := cwd
 	lastDir := cwd
 
+	// The session's number in the tab, see ViewFile.Session.
+	a.sftpSessions++
+	session := a.sftpSessions
+
+	// ended is set when the session ends: relist, which may run later,
+	// e.g. after a drop, then does nothing, even if another session has
+	// started since. It is protected by sftpMu.
+	var ended bool
 	// The session's state for the graphical panel, see GUISFTP.
 	a.sftpMu.Lock()
-	a.sftpState = &GUISFTP{Target: target, Home: homeDir, Entries: []GUIFileEntry{}}
+	// The entries are read later, see refreshState.
+	a.sftpState = &GUISFTP{Target: target, Session: session, Home: homeDir, Entries: []GUIFileEntry{}}
+	a.sftpState.setCwd(cwd)
 	a.sftpMu.Unlock()
 	defer func() {
 		// No new command can be queued for the sftp> prompt, and the
@@ -132,20 +165,30 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 		a.sftpAtPrompt.Store(false)
 		a.cancelExecRequest(promptSFTP)
 		a.sftpMu.Lock()
+		ended = true
 		a.sftpState = nil
+		a.sftpRelist = nil
 		a.sftpGen++
 		a.sftpMu.Unlock()
 		a.notifyChange()
 	}()
+	// The GUI setting doesn't change during the session: the main prompt
+	// is busy. It is read here, while the session's command has the data:
+	// relist may run after the session, e.g. after an upload, while another
+	// command changes the data.
+	guiOn := a.guiEnabled()
+	// cancelListing cancels the listing that runs, if any: its result
+	// would be discarded. It is protected by sftpMu.
+	cancelListing := func() {}
 	// relist reads the entries of the session's current directory, as the
-	// state has it, in the background, when the GUI is on. It may be called
-	// by any goroutine.
+	// state has it, in the background, when the panel shows them, see
+	// SetFilesShown. It may be called by any goroutine.
 	relist := func() {
-		if !a.guiEnabled() {
+		if !guiOn {
 			return
 		}
 		a.sftpMu.Lock()
-		if a.sftpState == nil {
+		if ended || a.sftpState == nil || !a.sftpShown {
 			a.sftpMu.Unlock()
 			return
 		}
@@ -155,10 +198,14 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 		s.Loading = true
 		a.sftpState = &s
 		dir := s.Cwd
+		cancelListing()
+		lctx, lcancel := context.WithCancel(ctx)
+		cancelListing = lcancel
 		a.sftpMu.Unlock()
 		a.notifyChange()
 		go func() {
-			entries, truncated, err := sftpListing(ctx, client, dir)
+			defer lcancel()
+			entries, truncated, err := sftpListing(lctx, client, dir)
 			a.sftpMu.Lock()
 			// The state changed since, e.g. because of another
 			// command, or the session ended.
@@ -168,23 +215,25 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			}
 			s := *a.sftpState
 			s.Loading = false
-			s.Dir = dir
+			s.Dir, s.DirShown = dir, shownPath(dir)
 			s.Entries, s.Truncated, s.Error = entries, truncated, ""
 			if err != nil {
-				s.Entries, s.Truncated, s.Error = []GUIFileEntry{}, false, termsafe.Text(err.Error())
+				s.Entries, s.Truncated, s.Error = []GUIFileEntry{}, false, errorText(err)
 			}
 			a.sftpState = &s
 			a.sftpMu.Unlock()
 			a.notifyChange()
 		}()
 	}
+	a.sftpMu.Lock()
+	a.sftpRelist = relist
+	a.sftpMu.Unlock()
 	// refreshState updates the session's state after a command, and reads
 	// the entries of cwd. Only the command loop calls it: cwd is its own.
 	refreshState := func() {
 		a.sftpMu.Lock()
 		s := *a.sftpState
-		s.Cwd = cwd
-		s.CwdSafe = safePath(cwd) && safePath(homeDir)
+		s.setCwd(cwd)
 		a.sftpState = &s
 		a.sftpMu.Unlock()
 		a.notifyChange()
@@ -192,74 +241,24 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	}
 	var prompt string
 	setPrompt := func() {
-		dir := cwd
-		if dir == homeDir {
-			dir = "~"
-		} else if homeDir != "/" && strings.HasPrefix(dir, homeDir+"/") {
-			dir = "~" + dir[len(homeDir):]
-		}
-		prompt = fmt.Sprintf("\x1b[1;34m%s\x1b[1;32m sftp> \x1b[0m", termsafe.Name(dir))
+		dir := sftpPaths{cwd: cwd, home: homeDir}.tildeName(cwd)
+		prompt = fmt.Sprintf("\x1b[1;34m%s\x1b[1;32m sftp> \x1b[0m", termsafe.DisplayName(dir))
 		t.SetPrompt(prompt)
 	}
 	setPrompt()
 
-	// resolve returns the absolute path of name, a path that the user typed
-	// or that expandArgs returned. Only a name that is "~", or that starts
-	// with "~/", as given, is in the home directory: "./~" is the file
-	// named "~" in the current directory.
-	resolve := func(name string) string {
-		switch {
-		case name == "~":
-			return homeDir
-		case strings.HasPrefix(name, "~/"):
-			return path.Join(homeDir, name[2:])
-		case path.IsAbs(name):
-			return path.Clean(name)
-		default:
-			return path.Join(cwd, name)
-		}
-	}
-
-	// relName returns name, an absolute path, relative to the current
-	// directory if it is in it, in a form that resolve maps back to name.
-	relName := func(name string) string {
-		rel, ok := strings.CutPrefix(name, cwd+"/")
-		if !ok {
-			return name
-		}
-		if rel == "~" || strings.HasPrefix(rel, "~/") {
-			return "./" + rel
-		}
-		return rel
-	}
-
-	expandArgs := func(in []string) []string {
-		var out []string
-		for _, pa := range in {
-			dirOnly := strings.HasSuffix(pa, "/")
-			matches, err := client.Glob(resolve(pa))
-			if err != nil {
-				out = append(out, shellwords.UnquoteWild(pa))
-				continue
-			}
-			count := 0
-			for _, m := range matches {
-				if dirOnly {
-					if st, err := client.Stat(m); err == nil && st.IsDir() {
-						count++
-						out = append(out, relName(m+"/"))
-					}
-					continue
-				}
-				count++
-				out = append(out, relName(m))
-			}
-			if count == 0 {
-				out = append(out, shellwords.UnquoteWild(pa))
-			}
-		}
-		return out
-	}
+	// The paths of the arguments, with the current values of cwd and
+	// homeDir, see sftpPaths.
+	paths := func() sftpPaths { return sftpPaths{fs: client, cwd: cwd, home: homeDir} }
+	resolve := func(name string) string { return paths().resolve(name) }
+	relName := func(name string) string { return paths().relName(name) }
+	expandArgs := func(in []string) ([]string, error) { return paths().expandArgs(in) }
+	// dropped are the files of a drop, for the put command that the drop
+	// queued, see dropFiles. put asks the user for the files otherwise.
+	var dropped []jsutil.ImportedFile
+	// fileError returns err, about the file name, with the name as the
+	// commands show it, see errorText.
+	fileError := func(name string, err error) error { return nameError(relName(resolve(name)), err) }
 
 	commands := []*cli.App{
 		{
@@ -268,7 +267,17 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			UsageText:       "cd [dir]\ncd -\ncd",
 			HideHelpCommand: true,
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				// "-", as typed, before the expansion, which would
+				// make it the file named "-", "./-", if there is one.
+				if ctx.Args().Len() == 1 && ctx.Args().First() == "-" {
+					lastDir, cwd = cwd, lastDir
+					setPrompt()
+					return nil
+				}
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) > 1 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -280,21 +289,16 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					return nil
 				}
 				dir := args[0]
-				if dir == "-" {
-					lastDir, cwd = cwd, lastDir
-					setPrompt()
-					return nil
-				}
 				st, err := client.Stat(resolve(dir))
 				if err != nil {
-					return err
+					return fileError(dir, err)
 				}
 				if !st.IsDir() {
-					return fmt.Errorf("%s is not a directory", dir)
+					return fileError(dir, errNotDir)
 				}
 				realDir, err := client.RealPath(resolve(dir))
 				if err != nil {
-					return err
+					return fileError(dir, err)
 				}
 				lastDir = cwd
 				cwd = realDir
@@ -312,7 +316,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					cli.ShowSubcommandHelp(ctx)
 					return nil
 				}
-				fmt.Fprintf(t, "%s\n", termsafe.Name(cwd))
+				fmt.Fprintf(t, "%s\n", shellwords.QuoteName(cwd))
 				return nil
 			},
 		},
@@ -328,7 +332,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				},
 			},
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) == 0 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -342,10 +349,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 						err = client.Mkdir(resolve(dir))
 					}
 					if err != nil {
-						e = append(e, fmt.Errorf("%q: %w", dir, err))
+						e = append(e, fileError(dir, err))
 					}
 				}
-				return errors.Join(e...)
+				return joinErrors(e...)
 			},
 		},
 		{
@@ -354,7 +361,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			UsageText:       "rmdir <name> [<name> ...]",
 			HideHelpCommand: true,
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) == 0 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -362,10 +372,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				var e []error
 				for _, dir := range args {
 					if err := client.RemoveDirectory(resolve(dir)); err != nil {
-						e = append(e, fmt.Errorf("%q: %w", dir, err))
+						e = append(e, fileError(dir, err))
 					}
 				}
-				return errors.Join(e...)
+				return joinErrors(e...)
 			},
 		},
 		{
@@ -380,7 +390,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				},
 			},
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) == 0 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -394,10 +407,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 						err = client.Remove(resolve(dir))
 					}
 					if err != nil {
-						e = append(e, fmt.Errorf("%q: %w", dir, err))
+						e = append(e, fileError(dir, err))
 					}
 				}
-				return errors.Join(e...)
+				return joinErrors(e...)
 			},
 		},
 		{
@@ -416,7 +429,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				},
 			},
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) < 2 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -428,12 +444,12 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					// this is only best effort. Some servers, e.g.
 					// OpenSSH's, never replace a file anyway.
 					if ctx.Bool("n") {
-						if _, err := client.Lstat(dst); err == nil {
-							return fmt.Errorf("%q -> %q: %w", src, dst, fs.ErrExist)
+						if _, err := client.Lstat(dst); err == nil && !paths().caseAlias(src, dst) {
+							return shownErrorf(shellwords.QuoteName(relName(src))+" -> "+shellwords.QuoteName(relName(dst)), fs.ErrExist)
 						}
 					}
 					if err := client.Rename(src, dst); err != nil {
-						return fmt.Errorf("%q -> %q: %w", src, dst, err)
+						return shownErrorf(shellwords.QuoteName(relName(src))+" -> "+shellwords.QuoteName(relName(dst)), err)
 					}
 					return nil
 				}
@@ -441,15 +457,12 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					if st, err := client.Stat(resolve(dest)); err == nil && st.IsDir() {
 						var e []error
 						for _, f := range files {
-							if f == "" {
-								continue
-							}
 							src := resolve(f)
 							if err := rename(src, path.Join(resolve(dest), path.Base(src))); err != nil {
 								e = append(e, err)
 							}
 						}
-						return errors.Join(e...)
+						return joinErrors(e...)
 					}
 				}
 				if len(files) > 1 {
@@ -463,24 +476,53 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			Name:            "chmod",
 			Usage:           "Change permissions",
 			UsageText:       "chmod <mode> <name> [<name>...]",
+			Description:     "The mode is octal, e.g. 2775, or symbolic, e.g. g+w,o-rwx, like chmod(1)'s, without umask.\nThe permissions of a link's target are changed.",
 			HideHelpCommand: true,
+			// chmod has no flags: a mode can start with a dash, e.g.
+			// -w, like chmod(1)'s.
+			SkipFlagParsing: true,
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
-				if len(args) < 2 {
+				args := ctx.Args().Slice()
+				// Like the parsed flags, "--" ends the flags, before
+				// or after the mode: there are none.
+				if i := slices.Index(args, "--"); i == 0 || i == 1 {
+					args = slices.Delete(args, i, i+1)
+				}
+				if len(args) < 2 || args[0] == "-h" || args[0] == "--help" {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
 				}
-				mode, err := strconv.ParseInt(args[0], 8, 32)
+				mode, needsOld, err := parseMode(args[0])
 				if err != nil {
-					return fmt.Errorf("mode: %w", err)
+					return err
 				}
 				var e []error
-				for _, f := range args[1:] {
-					if err := client.Chmod(resolve(f), os.FileMode(mode&0o1777)); err != nil {
-						e = append(e, err)
+				files, err := expandArgs(args[1:])
+				if err != nil {
+					return err
+				}
+				for _, f := range files {
+					p := resolve(f)
+					var old uint32
+					var dir bool
+					if needsOld {
+						// Like chmod, of the link's target.
+						st, err := client.Stat(p)
+						if err != nil {
+							e = append(e, fileError(p, err))
+							continue
+						}
+						old, dir = unixPerm(st.Mode())&0o7777, st.IsDir()
+					}
+					m := mode(old, dir)
+					if needsOld && m == old {
+						continue
+					}
+					if err := client.Chmod(p, os.FileMode(m)); err != nil {
+						e = append(e, fileError(p, err))
 					}
 				}
-				return errors.Join(e...)
+				return joinErrors(e...)
 			},
 		},
 		{
@@ -495,7 +537,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				},
 			},
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) != 2 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -503,7 +548,15 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				oldName := args[0]
 				newName := args[1]
 				if ctx.Bool("s") {
-					return client.Symlink(oldName, resolve(newName))
+					// The target of a symbolic link is a path, as is,
+					// not a file: e.g. "../x", or "/a/b" in the
+					// current directory, /a, isn't "b". Only ~ is
+					// expanded, like in a shell.
+					target := shellwords.UnquoteWild(ctx.Args().Get(0))
+					if target == "~" || strings.HasPrefix(target, "~/") {
+						target = resolve(target)
+					}
+					return client.Symlink(target, resolve(newName))
 				}
 				return client.Link(resolve(oldName), resolve(newName))
 			},
@@ -515,7 +568,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			Description:     "The put command initiates the upload of one of more files. Without\narguments, it uploads to the current directory. With the name of an\nexisting directory as argument, it uploads to that directory. With\na non-existent file name, it upload one file to that file name.",
 			HideHelpCommand: true,
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) > 1 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -529,8 +585,15 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					isDir = true
 				}
 
-				for _, f := range a.importFiles("", isDir) {
-					fmt.Fprintf(t, "%s ", f.Name)
+				files := dropped
+				dropped = nil
+				if files == nil {
+					files = a.importFiles("", isDir)
+				}
+				// After an error, the files that weren't uploaded.
+				defer closeFiles(files)
+				for _, f := range files {
+					fmt.Fprintf(t, "%s ", shellwords.QuoteName(f.Name))
 					var fn string
 					if isDir {
 						fn = path.Join(dest, path.Base(f.Name))
@@ -551,7 +614,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			Description:     "The get command initiates the download of one of more files.",
 			HideHelpCommand: true,
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) == 0 {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
@@ -565,12 +631,12 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				get := func(p string) error {
 					r, err := client.Open(p)
 					if err != nil {
-						return fmt.Errorf("%s: %v", p, err)
+						return fileError(p, err)
 					}
 					defer r.Close()
 					st, err := r.Stat()
 					if err != nil {
-						return fmt.Errorf("%s: %v", p, err)
+						return fileError(p, err)
 					}
 					size := st.Size()
 					_, name := path.Split(r.Name())
@@ -581,8 +647,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 						}
 						calls.Add(1)
 					}
+					fmt.Fprintf(t, "%s ", shellwords.QuoteName(name))
+					// The name of the downloaded file, as is.
 					name = termsafe.Name(name)
-					fmt.Fprintf(t, "%s ", name)
 					if err := a.streamHelper.Download(r, name, size, progress, a.cfg.StreamHook); err != nil {
 						return err
 					}
@@ -600,6 +667,80 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			},
 		},
 		{
+			Name:      "view",
+			Usage:     "Preview a file",
+			UsageText: "view <name>",
+			Description: "The view command shows a file in a dialog: text, or an image.\n" +
+				fmt.Sprintf("The file must be a regular file of at most %d MiB.", viewMaxSize>>20),
+			HideHelpCommand: true,
+			Action: func(ctx *cli.Context) error {
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
+				if len(args) != 1 {
+					cli.ShowSubcommandHelp(ctx)
+					return nil
+				}
+				show := a.viewHandler()
+				if show == nil {
+					return errors.New("view: no viewer")
+				}
+				p := resolve(args[0])
+				// Devices, FIFOs, and sockets can block, or never end:
+				// only regular files are opened, or links to them.
+				fi, err := client.Stat(p)
+				if err != nil {
+					return fileError(p, err)
+				}
+				if !fi.Mode().IsRegular() {
+					return fileError(p, errNotRegular)
+				}
+				if fi.Size() > viewMaxSize {
+					return fileError(p, errViewTooLarge(fi.Size(), viewMaxSize))
+				}
+				r, err := client.Open(p)
+				if err != nil {
+					return fileError(p, err)
+				}
+				defer r.Close()
+				// The file may have changed since: check the one that
+				// is open.
+				st, err := r.Stat()
+				if err != nil {
+					return fileError(p, err)
+				}
+				if !st.Mode().IsRegular() {
+					return fileError(p, errNotRegular)
+				}
+				file := ViewFile{
+					Name:     path.Base(p),
+					Path:     p,
+					PathSafe: safePath(p),
+					Shown:    shownPath(p),
+					Size:     st.Size(),
+					ModTime:  st.ModTime().Unix(),
+					Session:  session,
+				}
+				// The page may still have it. Not when the path isn't
+				// safe: e.g. JSON changes the bytes that aren't UTF-8,
+				// and two such paths could look the same to the page.
+				if file.PathSafe {
+					if shown, err := show(file, nil); err != nil || shown {
+						return err
+					}
+				}
+				content, err := readForView(r, st.Size(), viewMaxSize)
+				if err != nil {
+					return fileError(p, err)
+				}
+				if shown, err := show(file, content); err != nil || shown {
+					return err
+				}
+				return errors.New("view: the viewer didn't show the file")
+			},
+		},
+		{
 			Name:            "ls",
 			Usage:           "List files",
 			UsageText:       "ls [<name>...]",
@@ -611,25 +752,30 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				},
 			},
 			Action: func(ctx *cli.Context) error {
-				args := expandArgs(ctx.Args().Slice())
+				args, err := expandArgs(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
 				if len(args) == 0 {
 					args = []string{cwd}
 				}
 				type file struct {
 					name string
+					// full is the absolute path of the file.
+					full string
 					os.FileInfo
 				}
 				var files, dirs []file
 				for _, arg := range args {
 					info, err := client.Lstat(resolve(arg))
 					if err != nil {
-						fmt.Fprintf(t, "%q: %s\n", arg, termsafe.Text(err.Error()))
+						fmt.Fprintf(t, "%s: %s\n", shellwords.QuoteName(arg), termsafe.Text(err.Error()))
 						continue
 					}
 					if info.IsDir() || (info.Mode()&os.ModeSymlink != 0 && strings.HasSuffix(arg, "/")) {
-						dirs = append(dirs, file{name: arg, FileInfo: info})
+						dirs = append(dirs, file{name: arg, full: resolve(arg), FileInfo: info})
 					} else {
-						files = append(files, file{name: strings.TrimPrefix(arg, cwd+"/"), FileInfo: info})
+						files = append(files, file{name: arg, full: resolve(arg), FileInfo: info})
 					}
 				}
 				now := time.Now().UTC()
@@ -645,8 +791,8 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					for _, f := range files {
 						var extra string
 						if f.Mode()&os.ModeSymlink != 0 {
-							if link, err := client.ReadLink(resolve(f.name)); err == nil {
-								extra = " -> " + termsafe.Name(link)
+							if link, err := client.ReadLink(f.full); err == nil {
+								extra = " -> " + shellwords.QuoteName(link)
 							}
 						}
 						var ts string
@@ -660,7 +806,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 							uid = st.UID
 							gid = st.GID
 						}
-						fmt.Fprintf(t, "%s %*d %*d %*d %s %s%s\n", f.Mode(), szUID, uid, szGID, gid, szSize, f.Size(), ts, termsafe.Name(f.name), extra)
+						fmt.Fprintf(t, "%s %*d %*d %*d %s %s%s\n", f.Mode(), szUID, uid, szGID, gid, szSize, f.Size(), ts, shellwords.QuoteName(f.name), extra)
 					}
 				}
 				shortFormat := func(files []file) {
@@ -669,14 +815,14 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					}
 					var w int
 					for _, f := range files {
-						w = max(len(f.name)+1, w)
+						w = max(utf8.RuneCountInString(shellwords.QuoteName(f.name))+1, w)
 					}
 					step := max(a.term.Cols()/w, 1)
 					for i, f := range files {
 						if (i+1)%step == 0 || i == len(files)-1 {
-							fmt.Fprintf(t, "%s\n", termsafe.Name(f.name))
+							fmt.Fprintf(t, "%s\n", shellwords.QuoteName(f.name))
 						} else {
-							fmt.Fprintf(t, "%*s", -w, termsafe.Name(f.name))
+							fmt.Fprintf(t, "%s%*s", shellwords.QuoteName(f.name), w-utf8.RuneCountInString(shellwords.QuoteName(f.name)), "")
 						}
 					}
 				}
@@ -698,16 +844,16 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					}
 					haveOutput = true
 					if len(files)+len(dirs) > 1 {
-						fmt.Fprintf(t, "%s:\n", termsafe.Name(d.name))
+						fmt.Fprintf(t, "%s:\n", shellwords.QuoteName(d.name))
 					}
 					var files []file
-					ll, err := client.ReadDirContext(ctx.Context, resolve(d.name))
+					ll, err := client.ReadDirContext(ctx.Context, d.full)
 					if err != nil {
-						fmt.Fprintf(t, "%q: %s\n", d.name, termsafe.Text(err.Error()))
+						fmt.Fprintf(t, "%s: %s\n", shellwords.QuoteName(d.name), termsafe.Text(err.Error()))
 						continue
 					}
 					for _, info := range ll {
-						files = append(files, file{name: info.Name(), FileInfo: info})
+						files = append(files, file{name: info.Name(), full: path.Join(d.full, info.Name()), FileInfo: info})
 					}
 					sort.Slice(files, func(i, j int) bool {
 						return strings.ToLower(files[i].name) < strings.ToLower(files[j].name)
@@ -725,7 +871,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	for _, c := range commands {
 		c.Writer = t
 		c.CommandNotFound = func(ctx *cli.Context, name string) {
-			fmt.Fprintf(t, "Unknown command %q. Try \"help\"\n", name)
+			fmt.Fprintf(t, "%s. Try \"help\"\n", errorText(errUnknownCommand(name)))
 		}
 		commandMap[c.Name] = c
 	}
@@ -737,11 +883,13 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				return nil
 			}
 			last := args[len(args)-1]
+			// Not resolve: the completions start with last as
+			// typed, e.g. "foo/../b", which resolve would clean.
 			var dir string
 			if strings.HasPrefix(last, "/") {
 				dir = last
 			} else if strings.HasPrefix(last, "~/") {
-				dir = homeDir + last[1:]
+				dir = strings.TrimSuffix(homeDir, "/") + last[1:]
 			} else {
 				dir = cwd + "/" + last
 			}
@@ -762,9 +910,15 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 						f = st
 					}
 				}
-				if strings.HasPrefix(last, "~/") && strings.HasPrefix(name, homeDir+"/") {
-					name = "~" + name[len(homeDir):]
+				if strings.HasPrefix(last, "~/") {
+					// As typed: dir is homeDir and the rest of
+					// last. Not tildeName, which leaves the
+					// names as they are when the home directory
+					// is /.
+					name = "~" + name[len(strings.TrimSuffix(homeDir, "/")):]
 				} else if !strings.HasPrefix(last, "/") {
+					// Not a flag, or the home directory, see
+					// relName.
 					name = relName(name)
 				}
 				if f.IsDir() {
@@ -772,8 +926,8 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				} else if dirOnly {
 					continue
 				}
-				// Skip names that can't be displayed safely.
-				if strings.HasPrefix(name, last) && termsafe.Name(name) == name {
+				// Skip the names that can't be typed as they are.
+				if strings.HasPrefix(name, last) && termsafe.IsName(name) {
 					words = append(words, name)
 				}
 			}
@@ -816,31 +970,9 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 		event := args[0]
 		event.Call("preventDefault")
 		event.Call("stopPropagation")
-		files := jsutil.AcceptFileDrop(event)
-		// The files go to the current directory as the state has it,
-		// i.e. the one that the panel shows. cwd belongs to the command
-		// loop.
-		a.sftpMu.Lock()
-		var dir string
-		if a.sftpState != nil {
-			dir = a.sftpState.Cwd
+		if files := jsutil.AcceptFileDrop(event); len(files) > 0 {
+			go a.dropFiles(files)
 		}
-		a.sftpMu.Unlock()
-		if dir == "" {
-			return nil
-		}
-		go func() {
-			// The panel shows the new files, even after an error.
-			defer relist()
-			a.term.Printf("\n")
-			for _, f := range files {
-				a.term.Printf("%s ", f.Name)
-				if err := a.sftpUploadFile(client, f, path.Join(dir, path.Base(f.Name))); err != nil {
-					a.term.Errorf("drop: %s", termsafe.Text(err.Error()))
-					return
-				}
-			}
-		}()
 		return nil
 	})
 	defer dropHandler.Release()
@@ -871,8 +1003,12 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			return nil, false
 
 		case "debug":
-			args := append([]string{pArgs[0]}, expandArgs(pArgs[1:])...)
-			fmt.Fprintf(t, "cmdline parsing: %q -> %q\n", pArgs, args)
+			args, err := expandArgs(pArgs[1:])
+			if err != nil {
+				fmt.Fprintf(t, "%s\n", errorText(err))
+				return err, false
+			}
+			fmt.Fprintf(t, "cmdline parsing: %s -> %s\n", shellwords.Join(pArgs), shellwords.Join(append([]string{pArgs[0]}, args...)))
 			return nil, false
 
 		case "exit", "quit", "bye":
@@ -881,13 +1017,20 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 		default:
 			cmd, ok := commandMap[name]
 			if !ok {
-				fmt.Fprintf(t, "Unknown command %q. Try \"help\"\n", name)
-				return fmt.Errorf("unknown command %q", name), false
+				err := errUnknownCommand(name)
+				fmt.Fprintf(t, "%s. Try \"help\"\n", errorText(err))
+				return err, false
+			}
+			// An empty argument is no file, not the current
+			// directory, e.g. rm -R "".
+			if slices.Contains(pArgs[1:], "") {
+				fmt.Fprintf(t, "%s: an argument is empty\n", name)
+				return fmt.Errorf("%s: an argument is empty", name), false
 			}
 			jsutil.TryCatch(
 				func() { // try
 					if err := cmd.RunContext(ctx, pArgs); err != nil {
-						fmt.Fprintf(t, "%s\n", termsafe.Text(err.Error()))
+						fmt.Fprintf(t, "%s\n", errorText(err))
 						cmdErr = err
 					}
 				},
@@ -904,9 +1047,12 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	for {
 		// Lines that the graphical panel queues with ExecSFTP are read
 		// like typed lines, but only here, see ReadCommandLineWith.
+		submitted.Store(false)
 		a.sftpAtPrompt.Store(true)
 		a.notifyChange()
 		line, err := a.term.ReadCommandLineWith(t.ReadLine)
+		// The line editor reads from Raw: see LineText.
+		line = terminal.LineText(line)
 		a.sftpAtPrompt.Store(false)
 		a.notifyChange()
 		req, skip := a.takeExecRequest(promptSFTP, line, err)
@@ -919,7 +1065,25 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 		if skip {
 			continue
 		}
+		// A command of the panel runs only if it names the paths that
+		// the panel gave, as they are, see checkLiteral.
+		if req != nil {
+			if err := paths().checkLiteral(line, req.args); err != nil {
+				fmt.Fprintf(t, "%s\n", errorText(err))
+				req.done <- wrapError(errInvalidCommand, err)
+				continue
+			}
+		}
+		dropped = nil
+		if req != nil {
+			dropped = req.files
+		}
 		cmdErr, exit := runLine(line)
+		dropped = nil
+		// E.g. Ctrl-C during the command, which closes the connection.
+		if ctx.Err() != nil {
+			exit = true
+		}
 		// The state has the command's changes before ExecSFTP returns,
 		// e.g. the new Cwd, or Loading.
 		if !exit {
@@ -934,11 +1098,50 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 	}
 }
 
+// dropFiles uploads files, dropped on the terminal or on the file manager, to
+// the current directory of the sftp session, as the state has it, i.e. the one
+// that the panel shows. Like a command of the panel, it is a put command at the
+// sftp> prompt, with the files, see execRequest: it runs when no other command
+// does, and it is shown in the terminal.
+func (a *App) dropFiles(files []jsutil.ImportedFile) {
+	// The files that put doesn't upload, or all of them if it doesn't run.
+	defer closeFiles(files)
+	a.sftpMu.Lock()
+	s := a.sftpState
+	a.sftpMu.Unlock()
+	if s == nil {
+		return
+	}
+	if !s.CwdSafe {
+		a.term.Errorf("drop: the name of this folder can't be used in a command: use put")
+		return
+	}
+	err := a.exec(context.Background(), promptSFTP, []string{"put", s.Cwd}, &sftpWhere{session: s.Session, cwd: s.Cwd}, files)
+	// The command's errors are shown by the command loop.
+	switch {
+	case errors.Is(err, errMoved):
+		a.term.Errorf("drop: the folder changed: drop the files again")
+	case errors.Is(err, ErrBusy):
+		a.term.Errorf("drop: a command is running: drop the files again when it ends")
+	case errors.Is(err, errInvalidCommand):
+		// The command didn't run, e.g. it is too long.
+		a.term.Errorf("drop: %s", errorText(err))
+	}
+}
+
+// closeFiles closes the contents of files. A content that is closed already
+// stays closed.
+func closeFiles(files []jsutil.ImportedFile) {
+	for _, f := range files {
+		f.Content.Close()
+	}
+}
+
 func (a *App) sftpUploadFile(client *sftp.Client, f jsutil.ImportedFile, fn string) error {
 	defer f.Content.Close()
 	w, err := client.OpenFile(fn, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
-		return fmt.Errorf("%s: %v", fn, err)
+		return nameError(fn, err)
 	}
 	buf := make([]byte, 16384)
 	var total int64
@@ -1030,7 +1233,7 @@ func sftpListing(ctx context.Context, client *sftp.Client, dir string) (entries 
 			defer func() { <-sem }()
 			p := path.Join(dir, e.Name)
 			if target, err := client.ReadLink(p); err == nil {
-				e.Link = termsafe.Name(target)
+				e.Link = shellwords.QuoteName(target)
 			}
 			if st, err := client.Stat(p); err == nil {
 				e.LinkType = fileType(st.Mode())

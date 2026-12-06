@@ -46,8 +46,15 @@ export const workarounds = {
   csiLoopGuard: true,
 };
 
+// sanitizeLine returns s on one line, with the control characters, and the
+// bidi overrides and isolates, replaced with spaces: it can't change the
+// terminal, or the order of the text.
+export function sanitizeLine(s) {
+  return String(s).replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ');
+}
+
 export function sanitizeTitle(title) {
-  const clean = String(title).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').trim();
+  const clean = sanitizeLine(title).trim();
   return clean.length > 128 ? clean.slice(0, 128) + '…' : clean;
 }
 
@@ -203,6 +210,14 @@ export class TabManager {
     // available when the selected tab's state says so.
     this.gui = new GuiPanel();
     this.parent.after(this.gui.element);
+    // The file manager is docked next to the terminals, which make room for
+    // it, see gui.css.
+    this.gui.onDock = docked => {
+      this.parent.toggleAttribute('data-sshterm-docked', docked);
+      for (const screen of Object.values(this.screens)) {
+        screen.terminalManager?.fitAddon.fit();
+      }
+    };
 
     // The shortcuts of the tabs work in the terminals, also during SSH
     // sessions: the keys are taken before the terminal gets them.
@@ -335,6 +350,23 @@ export class TabManager {
       });
     cfg.term = term;
 
+    // release releases the app of the tab, when it is done or failed: the
+    // panel can't use it anymore, and its functions are released. Calling
+    // them would stop the Go program: the panel doesn't call them without
+    // screen.app.
+    const release = screen => {
+      screen.unsubscribe?.();
+      screen.unsubscribePrompt?.();
+      screen.unsubscribeOpen?.();
+      screen.unsubscribeView?.();
+      delete screen.close;
+      delete screen.app;
+      delete screen.state;
+      // The previews of the session's files, up to 100 MB: there is no
+      // session anymore.
+      delete screen.previewCache;
+    };
+
     // fail shows the error of an app that failed. The tab stays, with the
     // error in its terminal.
     const fail = err => {
@@ -342,17 +374,10 @@ export class TabManager {
       const screen = this.screens[b.id];
       // The tab is already closed.
       if (!screen) return;
-      screen.unsubscribe?.();
-      screen.unsubscribePrompt?.();
-      screen.unsubscribeOpen?.();
-      // The panel can't use the app anymore, and its functions are released.
-      delete screen.close;
-      delete screen.app;
-      delete screen.state;
+      release(screen);
       if (screen.selected) this.gui.setScreen(screen);
       const msg = String(err?.message ?? err);
-      // Without the control characters, the error can't change the terminal.
-      term.writeln('\x1b[31m' + msg.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ') + '\x1b[0m');
+      term.writeln('\x1b[31m' + sanitizeLine(msg) + '\x1b[0m');
       terminalManager.cleanup(msg, { keepTerminal: true });
     };
 
@@ -373,6 +398,11 @@ export class TabManager {
         // A notification can arrive after the tab was closed.
         if (screen.closed) return;
         screen.state = state;
+        // The preview cache is for the sftp session: it is emptied when the
+        // session ends. While the GUI is off, the state doesn't say: the
+        // cache is emptied by the next session, see PreviewCache, or when
+        // the tab is closed.
+        if (state.gui && !state.sftp) delete screen.previewCache;
         if (screen.selected) {
           this.gui.setScreen(screen);
           this.updateHints();
@@ -390,16 +420,21 @@ export class TabManager {
       screen.unsubscribeOpen = app.onOpen(() => {
         if (screen.selected && !screen.closed) this.gui.openConnect();
       });
+      // The files of the sftp view command are shown in a dialog, over the
+      // tab where the command runs.
+      // view returns whether it showed the file from the tab's cache,
+      // when content is null.
+      screen.unsubscribeView = app.onView((file, content) => {
+        if (screen.closed) return false;
+        if (!screen.selected) this.selectScreen(b.id);
+        return this.gui.view(file, content);
+      });
     }
 
     // onDone closes the tab when its app is done.
     const onDone = done => {
       const screen = this.screens[b.id];
-      screen.unsubscribe?.();
-      screen.unsubscribePrompt?.();
-      screen.unsubscribeOpen?.();
-      // The app's functions are released.
-      delete screen.close;
+      release(screen);
       terminalManager.cleanup(done);
       if (isTest()) return;
       const wasSelected = screen.selected;

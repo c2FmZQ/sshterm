@@ -75,6 +75,14 @@ func script(t *testing.T, lines []line) {
 	}
 }
 
+// script1 waits for the terminal output to match re, and returns the match.
+func script1(t *testing.T, re string) string {
+	t.Helper()
+	var out string
+	script(t, []line{{Expect: re, Do: func(m []string) { out = m[0] }}})
+	return out
+}
+
 func TestHelp(t *testing.T) {
 	a, err := app.New(appConfig)
 	if err != nil {
@@ -92,6 +100,52 @@ func TestHelp(t *testing.T) {
 		{Expect: prompt},
 		{Type: "exit\n"},
 	})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+// The commands that create keys, authorities and endpoints refuse names, and
+// URLs, that are empty or only spaces.
+func TestEmptyNames(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+		{Type: "keys generate ''\n", Expect: "empty key name"},
+		{Expect: prompt},
+		{Type: "keys generate '  '\n", Expect: "empty key name"},
+		{Expect: prompt},
+		{Type: "keys import ' '\n", Expect: "empty key name"},
+		{Expect: prompt},
+		// Refused before the security key is touched.
+		{Type: "keys discover ' '\n", Expect: "empty key name"},
+		{Expect: prompt},
+		{Type: "ca import ' ' test-server\n", Expect: "empty authority name"},
+		{Expect: prompt},
+		{Type: "ep add ' ' ./websocket\n", Expect: "invalid endpoint name"},
+		{Expect: prompt},
+		{Type: "ep add test ' '\n", Expect: "empty endpoint URL"},
+		{Expect: prompt},
+	})
+	waitReady(t, a)
+
+	s := a.State()
+	if len(s.Keys) != 0 || len(s.Authorities) != 0 || len(s.Endpoints) != 0 {
+		t.Errorf("Keys = %+v, Authorities = %+v, Endpoints = %+v, want none", s.Keys, s.Authorities, s.Endpoints)
+	}
+
+	script(t, []line{{Type: "exit\n"}})
 	if err := <-result; err != nil {
 		t.Fatalf("Run(): %v", err)
 	}
@@ -116,6 +170,10 @@ func TestEndpoint(t *testing.T) {
 		{Type: "ep add test foobar\n", Expect: prompt},
 		{Type: "ep list\n", Expect: "test.*foobar.*n/a"},
 		{Type: "ep delete test\n", Expect: prompt},
+		{Type: "ep list\n", Expect: "<none>"},
+		// The escapes of double quotes can't make control characters
+		// in a name, other than tabs and newlines.
+		{Type: `ep add "a\x1b[31mb" foobar` + "\n", Expect: `invalid character in "a\\x1b\[31mb"`},
 		{Type: "ep list\n", Expect: "<none>"},
 		{Expect: prompt},
 		{Type: "exit\n"},
@@ -596,7 +654,7 @@ func TestHostCerts(t *testing.T) {
 		// Endpoint with a hostname.
 		{Type: "ep add --hostname=myserver.example.com alias websocket?cert=true\n", Expect: prompt},
 		{Type: "ssh testuser@alias foo\n", Expect: `(?s)Host certificate for alias \(myserver.example.com\) is NOT trusted.*` +
-			`not trusted for hostname "myserver.example.com".*3- Continue, and trust this authority.*Choice>`},
+			`not trusted for hostname myserver\.example\.com.*3- Continue, and trust this authority.*Choice>`},
 		{Type: "3\n", Expect: "Password: "},
 		{Type: "password\n", Expect: "exec: foo"},
 		{Wait: time.Second, Type: "\n\n"},
@@ -759,14 +817,14 @@ func TestSFTP(t *testing.T) {
 		{Type: "ls -l test\n", Expect: "(?s) hello-world.txt.*sftp> "},
 		{Type: "rm test/*\n", Expect: "sftp> "},
 		{Type: "rmdir test\n", Expect: "sftp> "},
-		{Type: "ls -l test\n", Expect: `(?s)"test": file does not exist.*sftp> `},
+		{Type: "ls -l test\n", Expect: `(?s)\r\ntest: file does not exist.*sftp> `},
 	})
 
 	// File names from the server are sanitized, and uploaded file names have directory components stripped.
 	fileUploader.enqueue("../sub/evil\x1b[31m.txt", "text/plain", int64(len(txt)), txt)
 	script(t, []line{
 		{Type: "put\n", Expect: "100%"},
-		{Type: "ls\n", Expect: `(?s)evil\?\[31m\.txt.*sftp> `},
+		{Type: "ls\n", Expect: `(?s)"evil\\x1b\[31m\.txt".*sftp> `},
 		{Type: "rm evil*\n", Expect: "sftp> "},
 	})
 
@@ -793,7 +851,8 @@ func TestSFTP(t *testing.T) {
 		{Type: "cd tildetest\n", Expect: "sftp> "},
 		{Type: "mkdir dir\n", Expect: "sftp> "},
 		{Type: "mv ./~ dir\n", Expect: "sftp> "},
-		{Type: "ls dir\n", Expect: "(?s)ls dir\r\n~\r\n.*sftp> "},
+		// Shown as it would be typed, see shellwords.QuoteName.
+		{Type: "ls dir\n", Expect: "(?s)ls dir\r\n\\./~\r\n.*sftp> "},
 		{Type: "mkdir ./~\n", Expect: "sftp> "},
 		{Type: "cd ./~\n", Expect: `~/tildetest/~\x1b\[1;32m sftp> `},
 		{Type: "cd ..\n", Expect: `~/tildetest\x1b\[1;32m sftp> `},

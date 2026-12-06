@@ -653,7 +653,7 @@ func printCertificate(w io.Writer, cert *ssh.Certificate) {
 	fmt.Fprintf(w, "  Public key:...... %s", ssh.MarshalAuthorizedKey(cert.Key))
 	fmt.Fprintf(w, "  Public key fp:... %s\n", ssh.FingerprintSHA256(cert.Key))
 	fmt.Fprintf(w, "  Type:............ %s\n", cert.Type())
-	fmt.Fprintf(w, "  Key ID:.......... %s\n", termsafe.Name(cert.KeyId))
+	fmt.Fprintf(w, "  Key ID:.......... %s\n", termsafe.DisplayName(cert.KeyId))
 	if cert.ValidAfter != 0 || cert.ValidBefore != ssh.CertTimeInfinity {
 		formatTime := func(t uint64) string {
 			if t == ssh.CertTimeInfinity {
@@ -673,7 +673,7 @@ func printCertificate(w io.Writer, cert *ssh.Certificate) {
 	if len(cert.ValidPrincipals) > 0 {
 		fmt.Fprintf(w, "  Principals:\n")
 		for _, p := range cert.ValidPrincipals {
-			fmt.Fprintf(w, "    %s\n", termsafe.Name(p))
+			fmt.Fprintf(w, "    %s\n", termsafe.DisplayName(p))
 		}
 	}
 	if len(cert.CriticalOptions) > 0 {
@@ -685,9 +685,9 @@ func printCertificate(w io.Writer, cert *ssh.Certificate) {
 		fmt.Fprintf(w, "  Critical options:\n")
 		for _, k := range keys {
 			if v := cert.CriticalOptions[k]; v != "" {
-				fmt.Fprintf(w, "    %s: %s\n", termsafe.Name(k), termsafe.Name(v))
+				fmt.Fprintf(w, "    %s: %s\n", termsafe.DisplayName(k), termsafe.DisplayName(v))
 			} else {
-				fmt.Fprintf(w, "    %s\n", termsafe.Name(k))
+				fmt.Fprintf(w, "    %s\n", termsafe.DisplayName(k))
 			}
 		}
 	}
@@ -700,9 +700,9 @@ func printCertificate(w io.Writer, cert *ssh.Certificate) {
 		fmt.Fprintf(w, "  Extensions:\n")
 		for _, k := range keys {
 			if v := cert.Extensions[k]; v != "" {
-				fmt.Fprintf(w, "    %s: %s\n", termsafe.Name(k), termsafe.Name(v))
+				fmt.Fprintf(w, "    %s: %s\n", termsafe.DisplayName(k), termsafe.DisplayName(v))
 			} else {
-				fmt.Fprintf(w, "    %s\n", termsafe.Name(k))
+				fmt.Fprintf(w, "    %s\n", termsafe.DisplayName(k))
 			}
 		}
 	}
@@ -842,7 +842,7 @@ func (k *key) fetchCert(parentCtx context.Context, pub ssh.PublicKey) ([]byte, e
 	if resp.StatusCode != http.StatusOK || ct != "text/plain" {
 		if resp.StatusCode == http.StatusForbidden {
 			msg, _ := io.ReadAll(&io.LimitedReader{R: resp.Body, N: 1024})
-			return nil, fmt.Errorf("%q: %s: %s", k.Provider, resp.Status, termsafe.Text(string(msg)))
+			return nil, &shownError{msg: termsafe.DisplayName(k.Provider) + ": " + termsafe.Text(resp.Status) + ": " + termsafe.Text(string(msg))}
 		}
 		return nil, fmt.Errorf("%q: status code %q content-type %q", k.Provider, resp.Status, ct)
 	}

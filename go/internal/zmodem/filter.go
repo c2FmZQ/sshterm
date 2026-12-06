@@ -287,8 +287,9 @@ func (f *Filter) handleReceive() {
 				s = ""
 			}
 			// The name comes from the remote side.
+			f.term.Printf("\x1b[36m[ZMODEM] Receiving %s (%d byte%s)...\x1b[0m\r\n", termsafe.DisplayName(name), size, s)
+			// The name of the downloaded file, as is.
 			name = termsafe.Name(name)
-			f.term.Printf("\x1b[36m[ZMODEM] Receiving %s (%d byte%s)...\x1b[0m\r\n", name, size, s)
 			return f.download(name, size, rc)
 		})
 
@@ -326,7 +327,7 @@ func (f *Filter) handleSend() {
 		files, err := f.upload()
 		if err != nil || len(files) == 0 {
 			if err != nil {
-				f.term.Printf("\x1b[31m[ZMODEM] Upload error: %v\x1b[0m\r\n", err)
+				f.term.Printf("\x1b[31m[ZMODEM] Upload error: %s\x1b[0m\r\n", termsafe.Text(err.Error()))
 			} else {
 				f.term.Printf("\x1b[33m[ZMODEM] Send canceled (no files selected).\x1b[0m\r\n")
 			}
@@ -351,7 +352,7 @@ func (f *Filter) handleSend() {
 			if size == 1 {
 				s2 = ""
 			}
-			f.term.Printf("\x1b[36m[ZMODEM] Sending %s (%d byte%s)...\x1b[0m\r\n", name, size, s2)
+			f.term.Printf("\x1b[36m[ZMODEM] Sending %s (%d byte%s)...\x1b[0m\r\n", termsafe.DisplayName(name), size, s2)
 		})
 
 		f.finish(pr)

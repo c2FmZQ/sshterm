@@ -261,6 +261,7 @@ func (a *App) dbCommand() *cli.App {
 						}
 						a.db = db
 						a.lastDBRefresh = globalLastDBChange
+						a.dbLoaded = true
 					}
 					return a.saveAll()
 				},

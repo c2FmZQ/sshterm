@@ -50,6 +50,7 @@ import (
 	"github.com/c2FmZQ/sshterm/internal/jsutil"
 	"github.com/c2FmZQ/sshterm/internal/shellwords"
 	"github.com/c2FmZQ/sshterm/internal/terminal"
+	"github.com/c2FmZQ/sshterm/internal/termsafe"
 )
 
 // ErrBusy is returned by Exec when the app is not at the command prompt, e.g.
@@ -58,6 +59,17 @@ var ErrBusy = errors.New("busy")
 
 // errInvalidCommand is returned by Exec when the command can't be run.
 var errInvalidCommand = errors.New("invalid command")
+
+// errMoved is returned by ExecSFTPIn when the session, or its current
+// directory, isn't the one that the command was built for.
+var errMoved = fmt.Errorf("%w: the sftp session or its folder changed", ErrBusy)
+
+// sftpWhere is where a command of the panel must run: the sftp session,
+// see GUISFTP.Session, and its current directory.
+type sftpWhere struct {
+	session int
+	cwd     string
+}
 
 // GUIState is a snapshot of the app's state for the graphical panel. It never
 // contains private key material.
@@ -75,6 +87,12 @@ type GUIState struct {
 	Persist       bool   `json:"persist"`
 	PersistLocked bool   `json:"persistLocked"`
 	Theme         string `json:"theme"`
+	// MaxLineLength is the length, in runes, of the longest command line,
+	// see terminal.MaxLineLength: the panel splits longer commands.
+	MaxLineLength int `json:"maxLineLength"`
+	// FilesWidth is the width of the file manager, in CSS pixels, that
+	// the user chose, or 0. See SetFilesWidth.
+	FilesWidth int `json:"filesWidth,omitempty"`
 	// JumpHosts is the default jump hosts, or empty if there are none.
 	JumpHosts string `json:"jumpHosts"`
 	// IDP is the URL of the default identity provider of the new keys, or
@@ -159,7 +177,13 @@ const (
 type execRequest struct {
 	prompt promptKind
 	line   string
-	done   chan error
+	// args are the arguments that line is built from, see
+	// sftpPaths.checkLiteral.
+	args []string
+	// files are the files of a drop, which put uploads instead of asking
+	// the user for them, see dropFiles.
+	files []jsutil.ImportedFile
+	done  chan error
 }
 
 // guiEnabled returns whether the graphical panel is on. The user's setting
@@ -184,7 +208,7 @@ func (a *App) guiEnabled() bool {
 // that the command returned, if any. The error is also shown in the terminal.
 // Exec returns ErrBusy if the app is not at the command prompt.
 func (a *App) Exec(ctx context.Context, args []string) error {
-	return a.exec(ctx, promptMain, args)
+	return a.exec(ctx, promptMain, args, nil, nil)
 }
 
 // ExecSFTP is like Exec, but it runs an sftp command at the sftp> prompt of
@@ -192,7 +216,16 @@ func (a *App) Exec(ctx context.Context, args []string) error {
 // session, or if it isn't at its prompt. The command never runs at another
 // prompt, e.g. if the session ends first.
 func (a *App) ExecSFTP(ctx context.Context, args []string) error {
-	return a.exec(ctx, promptSFTP, args)
+	return a.exec(ctx, promptSFTP, args, nil, nil)
+}
+
+// ExecSFTPIn is like ExecSFTP, but the command runs only in the session
+// whose number is session, see GUISFTP.Session, when its current directory
+// is cwd: e.g. the panel builds a command from the state, and the user may
+// change directory, or start another session, meanwhile. Otherwise, it
+// returns an error that wraps ErrBusy.
+func (a *App) ExecSFTPIn(ctx context.Context, session int, cwd string, args []string) error {
+	return a.exec(ctx, promptSFTP, args, &sftpWhere{session: session, cwd: cwd}, nil)
 }
 
 // atPromptKind returns whether the app waits for a command at prompt p.
@@ -206,20 +239,25 @@ func (a *App) atPromptKind(p promptKind) bool {
 	return false
 }
 
-func (a *App) exec(ctx context.Context, prompt promptKind, args []string) error {
+func (a *App) exec(ctx context.Context, prompt promptKind, args []string, where *sftpWhere, files []jsutil.ImportedFile) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%w: empty command", errInvalidCommand)
 	}
 	for _, arg := range args {
 		for _, r := range arg {
-			if unicode.IsControl(r) {
-				return fmt.Errorf("%w: invalid character in %q", errInvalidCommand, arg)
+			// Like a typed command, see runCommandLine: tabs and
+			// newlines at the main prompt, e.g. for the remote
+			// commands. Never at the sftp> prompt.
+			if unicode.IsControl(r) && (prompt != promptMain || (r != '\t' && r != '\n')) {
+				return &shownError{msg: errInvalidCommand.Error() + ": invalid character in " + termsafe.DisplayName(arg), err: errInvalidCommand}
 			}
 		}
 	}
 	req := &execRequest{
 		prompt: prompt,
 		line:   shellwords.Join(args),
+		args:   slices.Clone(args),
+		files:  files,
 		done:   make(chan error, 1),
 	}
 	if utf8.RuneCountInString(req.line) > terminal.MaxLineLength {
@@ -232,6 +270,19 @@ func (a *App) exec(ctx context.Context, prompt promptKind, args []string) error 
 	if !a.atPromptKind(prompt) || a.term == nil || a.execReq != nil {
 		a.guiMu.Unlock()
 		return ErrBusy
+	}
+	// At the sftp> prompt, the session's state is that of its current
+	// directory: the loop updates it before the prompt, and a line that
+	// the user types meanwhile cancels the request, see takeExecRequest.
+	if where != nil {
+		a.sftpMu.Lock()
+		s := a.sftpState
+		moved := s == nil || s.Session != where.session || !s.isCwd(where.cwd)
+		a.sftpMu.Unlock()
+		if moved {
+			a.guiMu.Unlock()
+			return errMoved
+		}
 	}
 	if !a.term.Inject(req.line) {
 		a.guiMu.Unlock()
@@ -273,12 +324,104 @@ func (a *App) guiPromptHandler() GUIPromptHandler {
 	return a.guiPrompt
 }
 
+// SetFilesShown tells the app whether the panel shows the files of the sftp
+// session, i.e. whether the file manager is open. The session's directory is
+// only read while it is: when it opens, the directory is read again, and
+// then after each command. While it is closed, State has the entries that
+// were read last, with their Dir, which may not be the current directory.
+func (a *App) SetFilesShown(shown bool) {
+	a.sftpMu.Lock()
+	changed := a.sftpShown != shown
+	a.sftpShown = shown
+	relist := a.sftpRelist
+	a.sftpMu.Unlock()
+	if changed && shown && relist != nil {
+		relist()
+	}
+}
+
+// The limits of the width of the file manager: minFilesWidth is the page's
+// minFilesWidth. The page also keeps it smaller than the window.
+const (
+	minFilesWidth = 260
+	maxFilesWidth = 10000
+)
+
+// savedFilesWidth returns the width of the file manager that the user chose,
+// or 0.
+func (a *App) savedFilesWidth() int {
+	// The params that are read from the database have float64 numbers.
+	if v, ok := a.data.Params["filesWidth"].(float64); ok && v >= minFilesWidth && v <= maxFilesWidth {
+		return int(v)
+	}
+	return 0
+}
+
+// SetFilesWidth saves the width of the file manager, in CSS pixels, that the
+// user chose by resizing it, when the database is persisted. It is a layout
+// preference, saved like a setting, but not by a command: it changes during
+// sftp sessions, while the main prompt is busy. The data belongs to the
+// command that runs, so it is saved when no command runs, e.g. after the
+// session; the last width wins. The state then has it, see
+// GUIState.FilesWidth, also in the other tabs.
+func (a *App) SetFilesWidth(width int) {
+	if width < minFilesWidth || width > maxFilesWidth {
+		return
+	}
+	a.filesWidthMu.Lock()
+	defer a.filesWidthMu.Unlock()
+	a.filesWidth = width
+	if a.filesWidthSaving {
+		return
+	}
+	a.filesWidthSaving = true
+	go func() {
+		a.cmdMu.Lock()
+		a.filesWidthMu.Lock()
+		width := a.filesWidth
+		a.filesWidthSaving = false
+		a.filesWidthMu.Unlock()
+		// The database is gone when the app is done.
+		if a.db != nil && a.refreshDB() == nil && a.data.Persist && a.savedFilesWidth() != width {
+			a.data.Params["filesWidth"] = float64(width)
+			if err := a.saveParams(true); err != nil {
+				fmt.Fprintf(os.Stderr, "filesWidth: %v\n", err)
+			}
+		}
+		a.cmdMu.Unlock()
+		// Also when nothing was saved: a change, e.g. the end of the
+		// sftp session, may have been notified meanwhile, and its state
+		// read while this held cmdMu, i.e. the one before, see dataState.
+		a.notifyChange()
+	}()
+}
+
 // SetGUIOpenHandler sets f to be called when the user asks to open the
 // graphical panel with its keyboard shortcut. A nil f removes the handler.
 func (a *App) SetGUIOpenHandler(f func()) {
 	a.guiMu.Lock()
 	defer a.guiMu.Unlock()
 	a.onOpenGUI = f
+}
+
+// SetGUIViewHandler sets f to show the files of the sftp view command, e.g.
+// in a dialog of the page. f is first called with a nil content: if it still
+// has the content of the same file, i.e. the same session, path, size, and
+// modification time, it shows it, and returns true. Otherwise, f is called
+// again with the file's content, which comes from the server: it is
+// untrusted. It returns whether it showed the file: view fails if it didn't,
+// e.g. the tab is closed. A nil f removes the handler: view then fails.
+func (a *App) SetGUIViewHandler(f func(ViewFile, []byte) (bool, error)) {
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
+	a.onView = f
+}
+
+// viewHandler returns the handler of the view command, or nil.
+func (a *App) viewHandler() func(ViewFile, []byte) (bool, error) {
+	a.guiMu.Lock()
+	defer a.guiMu.Unlock()
+	return a.onView
 }
 
 // openGUI asks the graphical panel to open. The panel ignores it while it is
@@ -415,10 +558,11 @@ func (a *App) changeNotifier(ctx context.Context) {
 			continue
 		}
 		state := a.State()
-		// While the GUI is off, the page only needs to know that, and
-		// whether the shortcuts are on.
+		// While the GUI is off, the page only needs to know that,
+		// whether the shortcuts are on, and the theme, for the dialogs
+		// that it still shows, e.g. the viewer.
 		if !state.GUI {
-			state = GUIState{Shortcuts: state.Shortcuts}
+			state = GUIState{Shortcuts: state.Shortcuts, Theme: state.Theme}
 		}
 		// The listener may call javascript, which may throw.
 		jsutil.TryCatch(
@@ -486,16 +630,18 @@ func (a *App) dataState() GUIState {
 	}
 
 	state := GUIState{
-		GUI:         a.guiEnabled(),
-		Shortcuts:   a.shortcutsEnabled(),
-		Persist:     a.data.Persist,
-		Theme:       a.savedTheme(),
-		JumpHosts:   a.defaultJumpHosts(),
-		IDP:         a.defaultIDP(),
-		Keys:        []GUIKey{},
-		Endpoints:   []GUIEndpoint{},
-		Hosts:       []GUIHost{},
-		Authorities: []GUIAuthority{},
+		MaxLineLength: terminal.MaxLineLength,
+		GUI:           a.guiEnabled(),
+		Shortcuts:     a.shortcutsEnabled(),
+		Persist:       a.data.Persist,
+		Theme:         a.savedTheme(),
+		FilesWidth:    a.savedFilesWidth(),
+		JumpHosts:     a.defaultJumpHosts(),
+		IDP:           a.defaultIDP(),
+		Keys:          []GUIKey{},
+		Endpoints:     []GUIEndpoint{},
+		Hosts:         []GUIHost{},
+		Authorities:   []GUIAuthority{},
 	}
 	for _, k := range a.data.Keys {
 		gk := GUIKey{
@@ -553,9 +699,11 @@ func (a *App) dataState() GUIState {
 
 // GUIBridge returns the javascript functions that the graphical panel uses:
 //
-//   - exec(argv, prompt): runs a command, see Exec. prompt is optional: with
-//     'sftp', the command runs at the sftp> prompt of the tab's sftp session,
-//     see ExecSFTP. It returns a Promise that is rejected with the command's
+//   - exec(argv, prompt, where): runs a command, see Exec. prompt is
+//     optional: with 'sftp', the command runs at the sftp> prompt of the
+//     tab's sftp session, see ExecSFTP. where, also optional, is {session,
+//     cwd}: the command runs only in that session, in that directory, see
+//     ExecSFTPIn. It returns a Promise that is rejected with the command's
 //     error. The error's notRun property is true when the command didn't run,
 //     e.g. because another command is running. These errors are not shown in
 //     the terminal.
@@ -570,6 +718,14 @@ func (a *App) dataState() GUIState {
 //   - onOpen(cb): calls cb() when the user presses the keyboard shortcut that
 //     opens the panel, see SetGUIOpenHandler. It returns a function that
 //     unregisters cb.
+//   - setFilesShown(shown): tells the app whether the panel shows the files
+//     of the sftp session, see SetFilesShown.
+//   - setFilesWidth(width): saves the width of the file manager, see
+//     SetFilesWidth.
+//   - onView(cb): calls cb(file, content) to show a file of the sftp view
+//     command, see SetGUIViewHandler. file is a ViewFile, and content a
+//     Uint8Array, or null: cb then returns true if it showed the file from
+//     its cache. onView returns a function that unregisters cb.
 //
 // release releases the functions. They must not be called after that.
 func (a *App) GUIBridge() (funcs map[string]any, release func()) {
@@ -595,6 +751,17 @@ func (a *App) GUIBridge() (funcs map[string]any, release func()) {
 				promptOK = false
 			}
 		}
+		// The session and the directory where an sftp command must run,
+		// if given, see ExecSFTPIn.
+		var where *sftpWhere
+		if len(args) >= 3 && args[2].Type() == js.TypeObject {
+			s, c := args[2].Get("session"), args[2].Get("cwd")
+			if prompt != promptSFTP || s.Type() != js.TypeNumber || c.Type() != js.TypeString {
+				promptOK = false
+			} else {
+				where = &sftpWhere{session: s.Int(), cwd: c.String()}
+			}
+		}
 		var cb js.Func
 		cb = js.FuncOf(func(this js.Value, args []js.Value) any {
 			cb.Release()
@@ -607,13 +774,14 @@ func (a *App) GUIBridge() (funcs map[string]any, release func()) {
 				case !promptOK:
 					err = fmt.Errorf("%w: unknown prompt", errInvalidCommand)
 				default:
-					err = a.exec(context.Background(), prompt, argv)
+					err = a.exec(context.Background(), prompt, argv, where, nil)
 				}
 				if err == nil {
 					resolve.Invoke()
 					return
 				}
-				e := jsutil.Error.New(err.Error())
+				// The page shows the message as is.
+				e := jsutil.Error.New(errorText(err))
 				e.Set("notRun", errors.Is(err, ErrBusy) || errors.Is(err, errInvalidCommand))
 				reject.Invoke(e)
 			}()
@@ -673,13 +841,57 @@ func (a *App) GUIBridge() (funcs map[string]any, release func()) {
 		}
 		a.SetGUIOpenHandler(func() { cb.Invoke() })
 	})
+	setFilesShown := js.FuncOf(func(this js.Value, args []js.Value) any {
+		a.SetFilesShown(len(args) >= 1 && args[0].Type() == js.TypeBoolean && args[0].Bool())
+		return nil
+	})
+	onView := register("onView", func(cb js.Value) {
+		if cb.IsNull() {
+			a.SetGUIViewHandler(nil)
+			return
+		}
+		a.SetGUIViewHandler(func(f ViewFile, content []byte) (bool, error) {
+			b, err := json.Marshal(f)
+			if err != nil {
+				return false, err
+			}
+			c := js.Null()
+			if content != nil {
+				c = jsutil.Uint8ArrayFromBytes(content)
+			}
+			var shown bool
+			var jsErr error
+			jsutil.TryCatch(
+				func() {
+					v := cb.Invoke(js.Global().Get("JSON").Call("parse", string(b)), c)
+					shown = v.Type() == js.TypeBoolean && v.Bool()
+				},
+				func(err any) { jsErr = fmt.Errorf("viewer: %v", err) },
+			)
+			return shown, jsErr
+		})
+	})
+	setFilesWidth := js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) >= 1 && args[0].Type() == js.TypeNumber {
+			if w := args[0].Float(); w >= minFilesWidth && w <= maxFilesWidth {
+				a.SetFilesWidth(int(w))
+			}
+		}
+		return nil
+	})
 	funcs = map[string]any{
-		"exec":     exec,
-		"onChange": onChange,
-		"onPrompt": onPrompt,
-		"onOpen":   onOpen,
+		"setFilesWidth": setFilesWidth,
+		"exec":          exec,
+		"onChange":      onChange,
+		"onPrompt":      onPrompt,
+		"onOpen":        onOpen,
+		"setFilesShown": setFilesShown,
+		"onView":        onView,
 	}
 	release = func() {
+		onView.Release()
+		setFilesWidth.Release()
+		setFilesShown.Release()
 		exec.Release()
 		onChange.Release()
 		onPrompt.Release()

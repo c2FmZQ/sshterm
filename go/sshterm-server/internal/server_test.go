@@ -209,6 +209,8 @@ func TestEmbeddedStaticFilesAndHeaders(t *testing.T) {
 		{"/", "text/html; charset=utf-8"},
 		{"/index.html", "text/html; charset=utf-8"},
 		{"/ssh.wasm", "application/wasm"},
+		{"/preview.wasm", "application/wasm"},
+		{"/preview-worker.js", "text/javascript; charset=utf-8"},
 		{"/xterm.mjs", "text/javascript; charset=utf-8"},
 		{"/stream-helper.js", "text/javascript; charset=utf-8"},
 		{"/xterm.css", "text/css; charset=utf-8"},

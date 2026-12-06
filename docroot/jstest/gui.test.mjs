@@ -29,30 +29,12 @@ import { GuiPanel, formDialog, choiceDialog } from '../gui.mjs';
 import { test, assert, waitFor, sleep } from './runner.mjs';
 import {
   FakeApp, button, buttons, cancel, closeDialogs, fakeTerm, fill, input, messages,
-  noDialog, notRunError, openDialog, state, submit, texts, title,
+  noDialog, notRunError, openDialog, setupPanel, state, status, submit, texts, title,
 } from './helpers.mjs';
 
 // setup returns a panel that controls a tab with a fake app.
 function setup(t, st = state()) {
-  const panel = new GuiPanel();
-  document.body.append(panel.toggleButton, panel.element);
-  const app = new FakeApp();
-  const screen = { app, term: fakeTerm(), state: st };
-  panel.setScreen(screen);
-  t.cleanup(() => {
-    closeDialogs();
-    panel.element.remove();
-    panel.toggleButton.remove();
-  });
-  return {
-    panel,
-    app,
-    screen,
-    setState(s) {
-      screen.state = s;
-      panel.setScreen(screen);
-    },
-  };
+  return setupPanel(t, st);
 }
 
 function section(panel, name) {
@@ -72,17 +54,21 @@ function item(panel, sectionName, name) {
 }
 
 function menuLabels(li) {
-  return [...li.querySelectorAll('select.menu option')].slice(1).map(o => o.textContent);
+  return [...li.querySelectorAll('.menu-list [role=menuitem]')].map(o => o.textContent);
 }
 
-// choose chooses an action in the menu of an item.
+// choose chooses an action in the menu of an item: it opens the menu, and
+// clicks the action.
 function choose(panel, sectionName, name, action) {
-  const menu = item(panel, sectionName, name).querySelector('select.menu');
-  const opt = [...menu.options].find(o => o.textContent === action);
+  const li = item(panel, sectionName, name);
+  const button = li.querySelector('button.menu');
+  button.click();
+  const list = li.querySelector('.menu-list');
+  assert.equal(list.hidden, false, 'the menu is open');
+  const opt = [...list.querySelectorAll('[role=menuitem]')].find(o => o.textContent === action);
   assert.ok(opt, `no action ${action} for ${name}`);
-  menu.value = opt.value;
-  menu.dispatchEvent(new Event('change'));
-  assert.equal(menu.value, '', 'the menu is reset');
+  opt.click();
+  assert.equal(list.hidden, true, 'the menu is closed');
 }
 
 // field returns the input of a section that has the label.
@@ -90,10 +76,6 @@ function field(panel, sectionName, label) {
   const l = [...section(panel, sectionName).querySelectorAll('label')].find(l => l.textContent === label);
   assert.ok(l, `no field ${label}`);
   return document.getElementById(l.htmlFor);
-}
-
-function status(panel) {
-  return panel.element.querySelector('.status');
 }
 
 function isOpen(panel) {
@@ -320,9 +302,10 @@ test('prompt asks for text', async t => {
   const answer = input(d, 'answer');
   assert.equal(answer.type, 'text');
   assert.equal(answer.getAttribute('aria-label'), 'Your name');
+  // The answer is used as is, like one typed in the terminal.
   fill(d, 'answer', ' bob ');
   submit(d);
-  assert.equal(await p, 'bob');
+  assert.equal(await p, ' bob ');
 
   const p2 = panel.prompt({ kind: 'text', question: '' });
   const d2 = await openDialog();
@@ -548,7 +531,7 @@ test('panel shows the keys', async t => {
   assert.deepEqual(texts(k1, '.detail'), ['ssh-ed25519 SHA256:aaa']);
   assert.deepEqual(menuLabels(k1), ['Show', 'Copy public key', 'Copy CA public key', 'Copy cert-authority line',
     'Remove from agent', 'Export public key', 'Export private key', 'Change passphrase', 'Import certificate', 'Delete']);
-  assert.equal(k1.querySelector('select.menu').getAttribute('aria-label'), 'Actions for k1');
+  assert.equal(k1.querySelector('button.menu').getAttribute('aria-label'), 'Actions for k1');
 
   const k2 = item(panel, 'Keys', 'k2');
   assert.deepEqual(texts(k2, '.badge'), ['security key']);
@@ -573,7 +556,8 @@ test('panel shows the keys', async t => {
 test('panel shows the agent', async t => {
   const { panel, setState } = setup(t, fullState());
   const agent = section(panel, 'SSH agent');
-  const visible = () => buttons(agent).filter(b => !b.hidden).map(b => b.textContent);
+  // The buttons of the section, not those of the items' menus.
+  const visible = () => buttons(agent).filter(b => !b.hidden && !b.closest('.menu-wrap')).map(b => b.textContent);
   assert.deepEqual(texts(agent, '.name'), ['k1']);
   assert.deepEqual(texts(agent, '.detail'), ['ssh-ed25519 SHA256:aaa']);
   assert.deepEqual(menuLabels(item(panel, 'SSH agent', 'k1')), ['Remove']);
@@ -651,7 +635,7 @@ test('panel disables the commands while a command runs', async t => {
   setState(fullState({ ready: false }));
   assert.ok(!panel.element.querySelector('.busy').hidden, 'busy');
   assert.deepEqual(cmds().filter(e => !e.disabled), []);
-  assert.ok(item(panel, 'Keys', 'k1').querySelector('select.menu').disabled, 'menu');
+  assert.ok(item(panel, 'Keys', 'k1').querySelector('button.menu').disabled, 'menu');
 
   setState(fullState());
   assert.deepEqual(cmds().filter(e => e.disabled), []);
@@ -740,31 +724,44 @@ test('run shows the errors', async t => {
   button(section(panel, 'Settings'), 'Help').click();
   await waitFor(() => status(panel).textContent === 'busy', 'error');
   assert.ok(isOpen(panel), 'open');
-
-  // The status is about the current tab: the errors of a command that the
-  // user left in another tab aren't shown, and the panel stays closed.
-  let reject;
-  app.result = () => new Promise((_, r) => { reject = r; });
-  button(section(panel, 'Settings'), 'Help').click();
-  assert.equal(status(panel).textContent, 'Running: help');
-  panel.setScreen({ app: new FakeApp(), term: fakeTerm(), state: state() });
-  assert.equal(status(panel).textContent, '');
-  reject(notRunError('busy'));
-  await new Promise(r => setTimeout(r, 0));
-  assert.equal(status(panel).textContent, '');
-  assert.ok(!isOpen(panel), 'open');
 });
 
+// The status is about the current tab: the result of a command that the user
+// left in another tab isn't shown, and the panel stays closed.
 test('run shows the result only in the tab of the command', async t => {
+  const { panel, app, screen } = setup(t);
+  for (const [what, settle] of [
+    ['an error', (_, reject) => reject(notRunError('busy'))],
+    ['a success', resolve => resolve()],
+  ]) {
+    panel.setScreen(screen);
+    let done;
+    app.result = () => new Promise((resolve, reject) => { done = () => settle(resolve, reject); });
+    panel.setOpen(true);
+    button(section(panel, 'Settings'), 'Help').click();
+    assert.equal(status(panel).textContent, 'Running: help', what);
+    panel.setScreen({ app: new FakeApp(), term: fakeTerm(), state: state() });
+    assert.equal(status(panel).textContent, '', what);
+    done();
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(status(panel).textContent, '', what);
+    assert.ok(!isOpen(panel), `${what}: open`);
+  }
+});
+
+// A dialog of the panel does nothing after the tab changed.
+test('a dialog does nothing after the tab changed', async t => {
   const { panel, app } = setup(t);
-  let resolve;
-  app.result = () => new Promise(r => { resolve = r; });
   panel.setOpen(true);
-  button(section(panel, 'Settings'), 'Help').click();
+  button(panel.element, 'Add…').click();
+  const d = await openDialog();
+  fill(d, 'name', 'ep');
+  fill(d, 'url', 'wss://example.com/');
   panel.setScreen({ app: new FakeApp(), term: fakeTerm(), state: state() });
-  resolve();
-  await new Promise(r => setTimeout(r, 0));
-  assert.equal(status(panel).textContent, '');
+  submit(d);
+  await waitFor(() => status(panel).classList.contains('error'), 'the error');
+  assert.equal(status(panel).textContent, 'The tab changed: nothing was done.');
+  assert.deepEqual(app.calls, []);
 });
 
 test('run refuses to run when the tab is not ready', async t => {
@@ -1014,13 +1011,24 @@ test('agent commands', async t => {
   const k3 = { name: 'k3', type: 't', fingerprint: 'f' };
   const { panel, app, setState } = setup(t, fullState({ keys: [...fullState().keys, k3] }));
   const agent = section(panel, 'SSH agent');
-  await expectRun(app, () => button(agent, 'Remove all').click(), ['agent', 'remove', '--all']);
+  // Removing keys from the agent is confirmed.
+  button(agent, 'Remove all').click();
+  let d = await openDialog();
+  assert.equal(title(d), 'Remove all from the agent');
+  cancel(d);
+  await sleep(50);
+  assert.equal(app.calls.length, 0);
+  button(agent, 'Remove all').click();
+  await expectRun(app, async () => button(await openDialog(), 'Remove all').click(), ['agent', 'remove', '--all']);
   await expectRun(app, () => button(agent, 'Lock').click(), ['agent', 'lock']);
-  await expectRun(app, () => choose(panel, 'SSH agent', 'k1', 'Remove'), ['agent', 'remove', 'k1']);
+  choose(panel, 'SSH agent', 'k1', 'Remove');
+  d = await openDialog();
+  assert.deepEqual(messages(d), ['Remove k1 from the SSH agent?']);
+  await expectRun(app, () => button(d, 'Remove').click(), ['agent', 'remove', 'k1']);
 
   // Only the keys that are not in the agent can be added.
   button(agent, 'Add key…').click();
-  const d = await openDialog();
+  d = await openDialog();
   assert.deepEqual([...input(d, 'name').options].map(o => o.value), ['k2', 'k3']);
   fill(d, 'name', 'k3');
   await expectRun(app, () => button(d, 'Add').click(), ['agent', 'add', 'k3']);

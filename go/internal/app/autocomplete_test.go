@@ -111,25 +111,6 @@ func TestAutoComplete(t *testing.T) {
 	}
 }
 
-func TestMaybeQuote(t *testing.T) {
-	for _, tc := range []struct {
-		in, out string
-	}{
-		{``, ``},
-		{`hello`, `hello`},
-		{`h\ello`, `"h\\ello"`},
-		{`'hello`, `"'hello"`},
-		{`'hello'`, `"'hello'"`},
-		{`"hello"`, `"\"hello\""`},
-		{`hello world`, `"hello world"`},
-		{`1\2`, `"1\\2"`},
-	} {
-		if got, want := maybeQuote(tc.in), tc.out; got != want {
-			t.Errorf("maybeQuote(%q) = %q; want %q", tc.in, got, want)
-		}
-	}
-}
-
 func TestAutoCompleteTrailingBackslash(t *testing.T) {
 	ac := &autoCompleter{
 		cmds: []*cli.App{
@@ -156,5 +137,24 @@ func TestAutoCompleteTrailingBackslash(t *testing.T) {
 	nl, np, _, ok = ac.autoComplete(`"\\cmd" \`, 9, '\t')
 	if !ok || nl != `"\\cmd" "\\sub" ` || np != len(nl) {
 		t.Fatalf("autoComplete(\"\\\"\\\\\\\\cmd\\\" \\\\\", 9, '\\t') = %q, %d, %v; want %q, %d, true", nl, np, ok, `"\\cmd" "\\sub" `, len(`"\\cmd" "\\sub" `))
+	}
+}
+
+func TestLongestPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		words []string
+		want  int
+	}{
+		{nil, 0},
+		{[]string{"abc"}, 3},
+		{[]string{"abc", "abd"}, 2},
+		{[]string{"é1", "è2"}, 0},
+		{[]string{"aé1", "aè2"}, 1},
+		{[]string{"aé1", "aé2"}, 3},
+		{[]string{"a\U0001F600", "a\U0001F601"}, 1},
+	} {
+		if got := longestPrefix(tc.words); got != tc.want {
+			t.Errorf("longestPrefix(%q) = %d, want %d", tc.words, got, tc.want)
+		}
 	}
 }

@@ -133,7 +133,7 @@ func TestGUIExec(t *testing.T) {
 	if err := waitExec(t, ch); err != nil {
 		t.Fatalf("Exec(set jump-hosts) = %v", err)
 	}
-	script(t, []line{{Expect: `set jump-hosts 'it'\\''s a host'\r\nDefault jump hosts: it's a host`}})
+	script(t, []line{{Expect: `set jump-hosts "it's a host"\r\nDefault jump hosts: it's a host`}})
 
 	state := a.State()
 	if got, want := state.JumpHosts, "it's a host"; got != want {
@@ -151,9 +151,15 @@ func TestGUIExec(t *testing.T) {
 	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "unknown command") {
 		t.Errorf("Exec(nosuchcommand) = %v, want unknown command", err)
 	}
-	ch = execAsync(a, "ep", "add", "x", "./web\nsocket")
+	ch = execAsync(a, "ep", "add", "x", "./web\x1bsocket")
 	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "invalid character") {
 		t.Errorf("Exec() with control character = %v, want invalid character", err)
+	}
+	// Tabs and newlines are not rejected, like in a typed command, e.g.
+	// for the remote commands: the command runs.
+	ch = execAsync(a, "nosuchcommand", "a\tb\nc")
+	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Errorf("Exec() with a tab and a newline = %v, want unknown command", err)
 	}
 	ch = execAsync(a, "ep", "add", "x", strings.Repeat("a", terminal.MaxLineLength))
 	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "too long") {
@@ -478,62 +484,8 @@ func TestGUIPublicKeys(t *testing.T) {
 	}
 }
 
-// The commands that create keys, authorities and endpoints refuse names, and
-// URLs, that are empty or only spaces.
-func TestEmptyNames(t *testing.T) {
-	a, err := app.New(appConfig)
-	if err != nil {
-		t.Fatalf("app.New: %v", err)
-	}
-	result := make(chan error)
-	go func() {
-		result <- a.Run()
-	}()
-	t.Cleanup(a.Stop)
-
-	script(t, []line{
-		{Expect: prompt},
-		{Type: "db wipe\n", Expect: `Continue\?`},
-		{Type: "Y\n", Expect: prompt},
-		{Type: "keys generate ''\n", Expect: "empty key name"},
-		{Expect: prompt},
-		{Type: "keys generate '  '\n", Expect: "empty key name"},
-		{Expect: prompt},
-		{Type: "keys import ' '\n", Expect: "empty key name"},
-		{Expect: prompt},
-		// Refused before the security key is touched.
-		{Type: "keys discover ' '\n", Expect: "empty key name"},
-		{Expect: prompt},
-		{Type: "ca import ' ' test-server\n", Expect: "empty authority name"},
-		{Expect: prompt},
-		{Type: "ep add ' ' ./websocket\n", Expect: "invalid endpoint name"},
-		{Expect: prompt},
-		{Type: "ep add test ' '\n", Expect: "empty endpoint URL"},
-		{Expect: prompt},
-	})
-	waitReady(t, a)
-
-	s := a.State()
-	if len(s.Keys) != 0 || len(s.Authorities) != 0 || len(s.Endpoints) != 0 {
-		t.Errorf("Keys = %+v, Authorities = %+v, Endpoints = %+v, want none", s.Keys, s.Authorities, s.Endpoints)
-	}
-
-	script(t, []line{{Type: "exit\n"}})
-	if err := <-result; err != nil {
-		t.Fatalf("Run(): %v", err)
-	}
-}
-
-// script1 waits for the terminal output to match re, and returns the match.
-func script1(t *testing.T, re string) string {
-	t.Helper()
-	var out string
-	script(t, []line{{Expect: re, Do: func(m []string) { out = m[0] }}})
-	return out
-}
-
-// The keyboard shortcut of the panel calls the open handler, but only at the
-// command prompt.
+// The keyboard shortcut of the panel calls the open handler, but only at a
+// prompt, sshterm> or sftp>, see TestSFTPGUI.
 func TestGUIOpenShortcut(t *testing.T) {
 	a, err := app.New(appConfig)
 	if err != nil {
@@ -809,6 +761,71 @@ func TestRefreshDeletedByOtherTab(t *testing.T) {
 	if bg := cfg.Term.Get("options").Get("theme").Get("background").String(); bg != "black" {
 		t.Errorf("background = %q, want black", bg)
 	}
+	script(t, []line{{Type: "exit\n"}})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+// The width of the file manager is saved when the database is persisted.
+func TestFilesWidth(t *testing.T) {
+	cfg := *appConfig
+	// A new database, without the settings of the other tests.
+	cfg.DBName = fmt.Sprintf("sshtermtest-fileswidth-%d", time.Now().UnixNano())
+	a, err := app.New(&cfg)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+	waitWidth := func(want int) {
+		t.Helper()
+		var got int
+		for range 250 {
+			if got = a.State().FilesWidth; got == want {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("FilesWidth = %d, want %d", got, want)
+	}
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "db persist off\n", Expect: "NOT persisted"},
+		{Expect: prompt},
+	})
+	waitReady(t, a)
+	// Not saved without persistence.
+	a.SetFilesWidth(500)
+	time.Sleep(200 * time.Millisecond)
+	waitWidth(0)
+
+	script(t, []line{{Type: "db persist on\n", Expect: "is persisted"}, {Expect: prompt}})
+	waitReady(t, a)
+	a.SetFilesWidth(500)
+	waitWidth(500)
+	// Out of range: ignored.
+	a.SetFilesWidth(10)
+	a.SetFilesWidth(1 << 20)
+	time.Sleep(200 * time.Millisecond)
+	waitWidth(500)
+	// The last one wins.
+	for _, w := range []int{510, 520, 530} {
+		a.SetFilesWidth(w)
+	}
+	waitWidth(530)
+
+	// db wipe removes it.
+	script(t, []line{
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+	})
+	waitReady(t, a)
+	waitWidth(0)
 	script(t, []line{{Type: "exit\n"}})
 	if err := <-result; err != nil {
 		t.Fatalf("Run(): %v", err)
