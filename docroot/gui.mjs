@@ -1149,7 +1149,8 @@ export class GuiPanel {
           title: req.question || 'Input',
           theme,
           signal,
-          fields: [...message, { name: 'answer', type: req.kind, ariaLabel: req.question }],
+          // The answer is used as is, like one typed in the terminal.
+          fields: [...message, { name: 'answer', type: req.kind, ariaLabel: req.question, raw: true }],
         }).then(v => (v ? v.answer : null));
       case 'confirm': {
         const yes = req.default === 'yes';
@@ -1621,7 +1622,8 @@ export class GuiPanel {
   // render shows the state.
   render() {
     const state = this.state;
-    // While the GUI is off, the state only has gui: false.
+    // While the GUI is off, the state only has gui: false, the shortcuts,
+    // and the theme.
     if (!state?.gui) return;
     // Rebuilding the lists would close their menus, so it is only done when
     // the state changed, e.g. not when another tab ran a command that
@@ -1939,8 +1941,9 @@ export class GuiPanel {
       b.classList.toggle('sorted', b.dataset.key === key);
       b.classList.toggle('desc', b.dataset.key === key && desc);
     }
+    const safe = new Set(entries.filter(e => e.safe).map(e => e.name));
     for (const n of [...this.fmSelected]) {
-      if (!entries.some(e => e.name === n && e.safe)) this.fmSelected.delete(n);
+      if (!safe.has(n)) this.fmSelected.delete(n);
     }
     clear(this.fmBody);
     this.fmBody.classList.toggle('stale', !!sftp.loading || sftp.dir !== sftp.cwd);

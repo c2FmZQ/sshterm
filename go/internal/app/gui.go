@@ -245,7 +245,10 @@ func (a *App) exec(ctx context.Context, prompt promptKind, args []string, where 
 	}
 	for _, arg := range args {
 		for _, r := range arg {
-			if unicode.IsControl(r) {
+			// Like a typed command, see runCommandLine: tabs and
+			// newlines at the main prompt, e.g. for the remote
+			// commands. Never at the sftp> prompt.
+			if unicode.IsControl(r) && (prompt != promptMain || (r != '\t' && r != '\n')) {
 				return &shownError{msg: errInvalidCommand.Error() + ": invalid character in " + termsafe.DisplayName(arg), err: errInvalidCommand}
 			}
 		}
@@ -378,19 +381,18 @@ func (a *App) SetFilesWidth(width int) {
 		width := a.filesWidth
 		a.filesWidthSaving = false
 		a.filesWidthMu.Unlock()
-		changed := false
 		// The database is gone when the app is done.
 		if a.db != nil && a.refreshDB() == nil && a.data.Persist && a.savedFilesWidth() != width {
 			a.data.Params["filesWidth"] = float64(width)
 			if err := a.saveParams(true); err != nil {
 				fmt.Fprintf(os.Stderr, "filesWidth: %v\n", err)
 			}
-			changed = true
 		}
 		a.cmdMu.Unlock()
-		if changed {
-			a.notifyChange()
-		}
+		// Also when nothing was saved: a change, e.g. the end of the
+		// sftp session, may have been notified meanwhile, and its state
+		// read while this held cmdMu, i.e. the one before, see dataState.
+		a.notifyChange()
 	}()
 }
 
@@ -407,7 +409,8 @@ func (a *App) SetGUIOpenHandler(f func()) {
 // has the content of the same file, i.e. the same session, path, size, and
 // modification time, it shows it, and returns true. Otherwise, f is called
 // again with the file's content, which comes from the server: it is
-// untrusted. A nil f removes the handler: view then fails.
+// untrusted. It returns whether it showed the file: view fails if it didn't,
+// e.g. the tab is closed. A nil f removes the handler: view then fails.
 func (a *App) SetGUIViewHandler(f func(ViewFile, []byte) (bool, error)) {
 	a.guiMu.Lock()
 	defer a.guiMu.Unlock()
@@ -555,10 +558,11 @@ func (a *App) changeNotifier(ctx context.Context) {
 			continue
 		}
 		state := a.State()
-		// While the GUI is off, the page only needs to know that, and
-		// whether the shortcuts are on.
+		// While the GUI is off, the page only needs to know that,
+		// whether the shortcuts are on, and the theme, for the dialogs
+		// that it still shows, e.g. the viewer.
 		if !state.GUI {
-			state = GUIState{Shortcuts: state.Shortcuts}
+			state = GUIState{Shortcuts: state.Shortcuts, Theme: state.Theme}
 		}
 		// The listener may call javascript, which may throw.
 		jsutil.TryCatch(

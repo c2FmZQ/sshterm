@@ -302,9 +302,10 @@ test('prompt asks for text', async t => {
   const answer = input(d, 'answer');
   assert.equal(answer.type, 'text');
   assert.equal(answer.getAttribute('aria-label'), 'Your name');
+  // The answer is used as is, like one typed in the terminal.
   fill(d, 'answer', ' bob ');
   submit(d);
-  assert.equal(await p, 'bob');
+  assert.equal(await p, ' bob ');
 
   const p2 = panel.prompt({ kind: 'text', question: '' });
   const d2 = await openDialog();

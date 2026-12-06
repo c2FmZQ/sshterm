@@ -30,6 +30,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -158,6 +159,8 @@ type App struct {
 	db            *indexeddb.DB
 	data          appData
 	lastDBRefresh time.Time
+	// dbLoaded is true once the data was read from a.db, see refreshDB.
+	dbLoaded bool
 	// ssoDeclined is set when the user declined to log in during the
 	// current command.
 	ssoDeclined bool
@@ -260,6 +263,15 @@ func (a *App) initPresetConfig() error {
 		return nil
 	}
 	a.presetDone = true
+	// What was added before an error, e.g. a key that the user didn't
+	// create, is saved too: the data in memory is the saved data, see
+	// refreshDB.
+	return errors.Join(a.addPresetConfig(), a.saveAll())
+}
+
+// addPresetConfig adds the preset authorities, endpoints, hosts, and keys of
+// the config to the data, see initPresetConfig.
+func (a *App) addPresetConfig() error {
 	for i, ca := range a.cfg.Authorities {
 		if err := a.addAuthority(ca.Name, ca.PublicKey, ca.Hostnames); err != nil {
 			return fmt.Errorf("certificateAuthorities[%d]: %w", i, err)
@@ -311,7 +323,7 @@ func (a *App) initPresetConfig() error {
 			}
 		}
 	}
-	return a.saveAll()
+	return nil
 }
 
 func (a *App) initDB() error {
@@ -333,20 +345,26 @@ func (a *App) initDB() error {
 		return fmt.Errorf("indexeddb.New: %w", err)
 	}
 	a.db = db
+	a.dbLoaded = false
 	return a.refreshDB()
 }
 
 // loadMap replaces *m with the map saved under key, so that the entries that
 // another tab deleted go away: json.Unmarshal into an existing map only adds
-// to it. *m is kept if nothing is saved under key, e.g. when the database was
-// just created by `db persist on`.
-func loadMap[V any](db *indexeddb.DB, key string, m *map[string]V) error {
+// to it. With merge, the saved entries are added to *m instead, see
+// refreshDB. *m is kept if nothing is saved under key, e.g. when the database
+// was just created by `db persist on`.
+func loadMap[V any](db *indexeddb.DB, key string, m *map[string]V, merge bool) error {
 	var v map[string]V
 	if err := db.Get(key, &v); err != nil {
 		if err == indexeddb.ErrNotFound {
 			return nil
 		}
 		return err
+	}
+	if merge && *m != nil {
+		maps.Copy(*m, v)
+		return nil
 	}
 	if v == nil {
 		v = make(map[string]V)
@@ -355,22 +373,31 @@ func loadMap[V any](db *indexeddb.DB, key string, m *map[string]V) error {
 	return nil
 }
 
+// refreshDB reads the data from the database, if it changed since it was
+// last read, e.g. another tab saved it. The saved data replaces the data in
+// memory, which was all saved, or read: the commands save what they change.
+// The first time that a database is read, see initDB, the data in memory was
+// never saved in it, e.g. with `db persist on` when another tab made the
+// database: the saved data is added to it, and replaces the entries with the
+// same names.
 func (a *App) refreshDB() error {
 	if a.db == nil || !a.data.Persist {
 		return nil
 	}
-	if ts := globalLastDBChange; a.lastDBRefresh.Equal(ts) && !ts.IsZero() {
+	ts := globalLastDBChange
+	if a.dbLoaded && a.lastDBRefresh.Equal(ts) {
 		return nil
-	} else {
-		a.lastDBRefresh = ts
 	}
-	if err := loadMap(a.db, "authorities", &a.data.Authorities); err != nil {
+	merge := !a.dbLoaded
+	a.dbLoaded = true
+	a.lastDBRefresh = ts
+	if err := loadMap(a.db, "authorities", &a.data.Authorities, merge); err != nil {
 		return fmt.Errorf("authorities load: %w", err)
 	}
-	if err := loadMap(a.db, "endpoints", &a.data.Endpoints); err != nil {
+	if err := loadMap(a.db, "endpoints", &a.data.Endpoints, merge); err != nil {
 		return fmt.Errorf("endpoints load: %w", err)
 	}
-	if err := loadMap(a.db, "hosts", &a.data.Hosts); err != nil {
+	if err := loadMap(a.db, "hosts", &a.data.Hosts, merge); err != nil {
 		return fmt.Errorf("hosts load: %w", err)
 	}
 	// The agent holds references to keys. Keep the existing key objects so
@@ -398,12 +425,12 @@ func (a *App) refreshDB() error {
 		}
 		// Drop keys that were deleted or renamed by another tab.
 		for name := range a.data.Keys {
-			if _, exists := keys[name]; !exists {
+			if _, exists := keys[name]; !exists && !merge {
 				delete(a.data.Keys, name)
 			}
 		}
 	}
-	if err := loadMap(a.db, "params", &a.data.Params); err != nil {
+	if err := loadMap(a.db, "params", &a.data.Params, merge); err != nil {
 		return fmt.Errorf("params load: %w", err)
 	}
 	for k, v := range a.data.Endpoints {

@@ -734,8 +734,10 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 				if err != nil {
 					return fileError(p, err)
 				}
-				_, err = show(file, content)
-				return err
+				if shown, err := show(file, content); err != nil || shown {
+					return err
+				}
+				return errors.New("view: the viewer didn't show the file")
 			},
 		},
 		{
@@ -1121,6 +1123,9 @@ func (a *App) dropFiles(files []jsutil.ImportedFile) {
 		a.term.Errorf("drop: the folder changed: drop the files again")
 	case errors.Is(err, ErrBusy):
 		a.term.Errorf("drop: a command is running: drop the files again when it ends")
+	case errors.Is(err, errInvalidCommand):
+		// The command didn't run, e.g. it is too long.
+		a.term.Errorf("drop: %s", errorText(err))
 	}
 }
 

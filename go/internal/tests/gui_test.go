@@ -151,9 +151,15 @@ func TestGUIExec(t *testing.T) {
 	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "unknown command") {
 		t.Errorf("Exec(nosuchcommand) = %v, want unknown command", err)
 	}
-	ch = execAsync(a, "ep", "add", "x", "./web\nsocket")
+	ch = execAsync(a, "ep", "add", "x", "./web\x1bsocket")
 	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "invalid character") {
 		t.Errorf("Exec() with control character = %v, want invalid character", err)
+	}
+	// Tabs and newlines are not rejected, like in a typed command, e.g.
+	// for the remote commands: the command runs.
+	ch = execAsync(a, "nosuchcommand", "a\tb\nc")
+	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Errorf("Exec() with a tab and a newline = %v, want unknown command", err)
 	}
 	ch = execAsync(a, "ep", "add", "x", strings.Repeat("a", terminal.MaxLineLength))
 	if err := waitExec(t, ch); err == nil || !strings.Contains(err.Error(), "too long") {

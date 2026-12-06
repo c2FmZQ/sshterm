@@ -279,7 +279,7 @@ func TestSFTPGUI(t *testing.T) {
 		}
 		cached[key] = true
 		views <- viewed{f, string(content)}
-		return false, nil
+		return true, nil
 	})
 	defer a.SetGUIViewHandler(nil)
 	view := func(name string) (viewed, error) {
