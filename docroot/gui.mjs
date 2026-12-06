@@ -2365,7 +2365,7 @@ export class GuiPanel {
             ['ecdsa-sk', 'ecdsa-sk (security key or passkey)'],
           ],
         },
-        { name: 'ecdsaBits', label: 'Bits', type: 'select', value: '256', options: bits.ecdsa, visible: v => v.type === 'ecdsa' },
+        { name: 'ecdsaBits', label: 'Bits', type: 'select', value: '384', options: bits.ecdsa, visible: v => v.type === 'ecdsa' },
         { name: 'rsaBits', label: 'Bits', type: 'select', value: '3072', options: bits.rsa, visible: v => v.type === 'rsa' },
         { name: 'resident', label: 'Discoverable (resident) key', type: 'checkbox', visible: v => v.type === 'ecdsa-sk' },
         { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state?.idp },

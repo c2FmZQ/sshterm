@@ -612,7 +612,7 @@ func createKey(t string, b int) (crypto.PublicKey, crypto.PrivateKey, error) {
 
 	case "ecdsa":
 		if b == 0 {
-			b = 256
+			b = 384
 		}
 		var curve elliptic.Curve
 		switch b {
