@@ -444,7 +444,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					// this is only best effort. Some servers, e.g.
 					// OpenSSH's, never replace a file anyway.
 					if ctx.Bool("n") {
-						if _, err := client.Lstat(dst); err == nil {
+						if _, err := client.Lstat(dst); err == nil && !paths().caseAlias(src, dst) {
 							return shownErrorf(shellwords.QuoteName(relName(src))+" -> "+shellwords.QuoteName(relName(dst)), fs.ErrExist)
 						}
 					}
@@ -478,9 +478,17 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			UsageText:       "chmod <mode> <name> [<name>...]",
 			Description:     "The mode is octal, e.g. 2775, or symbolic, e.g. g+w,o-rwx, like chmod(1)'s, without umask.\nThe permissions of a link's target are changed.",
 			HideHelpCommand: true,
+			// chmod has no flags: a mode can start with a dash, e.g.
+			// -w, like chmod(1)'s.
+			SkipFlagParsing: true,
 			Action: func(ctx *cli.Context) error {
 				args := ctx.Args().Slice()
-				if len(args) < 2 {
+				// Like the parsed flags, "--" ends the flags, before
+				// or after the mode: there are none.
+				if i := slices.Index(args, "--"); i == 0 || i == 1 {
+					args = slices.Delete(args, i, i+1)
+				}
+				if len(args) < 2 || args[0] == "-h" || args[0] == "--help" {
 					cli.ShowSubcommandHelp(ctx)
 					return nil
 				}
@@ -879,7 +887,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			if strings.HasPrefix(last, "/") {
 				dir = last
 			} else if strings.HasPrefix(last, "~/") {
-				dir = homeDir + last[1:]
+				dir = strings.TrimSuffix(homeDir, "/") + last[1:]
 			} else {
 				dir = cwd + "/" + last
 			}
@@ -901,7 +909,11 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 					}
 				}
 				if strings.HasPrefix(last, "~/") {
-					name = paths().tildeName(name)
+					// As typed: dir is homeDir and the rest of
+					// last. Not tildeName, which leaves the
+					// names as they are when the home directory
+					// is /.
+					name = "~" + name[len(strings.TrimSuffix(homeDir, "/")):]
 				} else if !strings.HasPrefix(last, "/") {
 					// Not a flag, or the home directory, see
 					// relName.

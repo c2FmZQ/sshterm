@@ -359,17 +359,17 @@ func (a *App) sshClientFromConn(ctx context.Context, c net.Conn, username, hostn
 					// the first question, if any.
 					var header string
 					if name != "" {
-						header += termsafe.Text(name) + "\n"
+						header += termsafe.Banner(name) + "\n"
 					}
 					if instruction != "" {
-						header += termsafe.Text(instruction) + "\n"
+						header += termsafe.Banner(instruction) + "\n"
 					}
 					if len(questions) == 0 {
 						t.Print(header)
 					}
 					ans := make([]string, len(questions))
 					for i, q := range questions {
-						q := fmt.Sprintf("%s%s[%s]%s %s", header, t.Escape.Green, hostname, t.Escape.Reset, termsafe.Text(q))
+						q := fmt.Sprintf("%s%s[%s]%s %s", header, t.Escape.Green, hostname, t.Escape.Reset, termsafe.Banner(q))
 						header = ""
 						var err error
 						if echos[i] {
@@ -398,7 +398,7 @@ func (a *App) sshClientFromConn(ctx context.Context, c net.Conn, username, hostn
 			return a.hostKeyCallback(hostname, key)
 		},
 		BannerCallback: func(message string) error {
-			t.Printf("%s\n", termsafe.Text(message))
+			t.Printf("%s\n", termsafe.Banner(message))
 			return nil
 		},
 	})

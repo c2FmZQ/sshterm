@@ -274,7 +274,7 @@ func (a *App) exec(ctx context.Context, prompt promptKind, args []string, where 
 	if where != nil {
 		a.sftpMu.Lock()
 		s := a.sftpState
-		moved := s == nil || s.Session != where.session || s.Cwd != where.cwd
+		moved := s == nil || s.Session != where.session || !s.isCwd(where.cwd)
 		a.sftpMu.Unlock()
 		if moved {
 			a.guiMu.Unlock()

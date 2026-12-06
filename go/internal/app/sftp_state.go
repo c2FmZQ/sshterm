@@ -154,6 +154,15 @@ func (s *GUISFTP) setCwd(cwd string) {
 	s.CwdShown = shownPath(cwd)
 }
 
+// isCwd returns whether cwd, the current directory that the panel built a
+// command in, from the state that it received, is still Cwd. JSON changes
+// each byte of Cwd that isn't valid UTF-8 to U+FFFD: the panel then has that
+// form, which is compared instead. Cwd isn't safe then, and the panel only
+// runs commands without its name, e.g. "cd ..".
+func (s *GUISFTP) isCwd(cwd string) bool {
+	return cwd == s.Cwd || (!s.CwdSafe && cwd == string([]rune(s.Cwd)))
+}
+
 // shownPath returns p, a path from the server, as it is shown, if it isn't
 // safe, see safePath, or "": the page shows it with displayName otherwise.
 // JSON changes the bytes that aren't valid UTF-8.

@@ -89,6 +89,33 @@ func (p sftpPaths) tildeName(name string) string {
 	return name
 }
 
+// caseAlias returns whether dst, an absolute path that exists, is the file
+// src under a name that differs only by its case, on a server whose names
+// are case-insensitive: dst is then found, but its directory has src, and no
+// entry with the name of dst. Renaming src to dst, e.g. readme.md to
+// README.md, doesn't replace anything.
+func (p sftpPaths) caseAlias(src, dst string) bool {
+	dir, from := path.Split(src)
+	dir2, to := path.Split(dst)
+	if dir != dir2 || from == to || !strings.EqualFold(from, to) {
+		return false
+	}
+	ll, err := p.fs.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	var found bool
+	for _, f := range ll {
+		switch f.Name() {
+		case to:
+			return false
+		case from:
+			found = true
+		}
+	}
+	return found
+}
+
 // relName returns name, an absolute path, relative to the current
 // directory if it is in it, in a form that resolve maps back to name, and
 // that the commands take for a name: e.g. "./~", which isn't the home

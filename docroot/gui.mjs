@@ -1742,13 +1742,15 @@ export class GuiPanel {
   // app saves it in its database, when the database is persisted, and the
   // state then has it, see applyWidth. During an sftp session, the state has
   // the width that was saved before: the app saves the last one after the
-  // session, and skips it if it didn't change. The height, on a narrow
-  // screen, isn't saved.
+  // session, and skips it if it didn't change. sentWidth is that width,
+  // until a state has it. The height, on a narrow screen, isn't saved.
   saveWidth() {
     clearTimeout(this.saveTimer);
     const w = this.newWidth;
     this.newWidth = undefined;
     if (w === undefined) return;
+    // Until a state has it, see applyWidth.
+    this.sentWidth = w;
     this.screen?.app?.setFilesWidth?.(w);
   }
 
@@ -1764,6 +1766,15 @@ export class GuiPanel {
     // Not while the user changes it, nor before the new one is saved,
     // e.g. when a new tab opens meanwhile: it would snap back.
     if (w === seen.appliedWidth || this.splitter.classList.contains('dragging') || this.newWidth !== undefined) return;
+    if (w === this.sentWidth) {
+      this.sentWidth = undefined;
+    } else if (this.sentWidth !== undefined && seen.appliedWidth === undefined) {
+      // The first state of a tab, e.g. a new one, before the width that
+      // the user chose is saved, after the sftp session: it has the one
+      // saved before, which isn't a change.
+      seen.appliedWidth = w;
+      return;
+    }
     seen.appliedWidth = w;
     const root = document.documentElement;
     if (typeof w === 'number' && w > 0) {

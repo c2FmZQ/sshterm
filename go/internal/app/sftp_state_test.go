@@ -158,3 +158,29 @@ func TestFileEntriesTruncated(t *testing.T) {
 		t.Errorf("fileEntries(nil) = %#v, %v", entries, truncated)
 	}
 }
+
+func TestIsCwd(t *testing.T) {
+	for _, tc := range []struct {
+		cwd, from string
+		want      bool
+	}{
+		{"/home/user", "/home/user", true},
+		{"/home/user", "/home", false},
+		// JSON changes the bytes that aren't valid UTF-8: the panel sends
+		// back what it received.
+		{"/home/x\xff", "/home/x�", true},
+		{"/home/\xff\xfe/x", "/home/��/x", true},
+		{"/home/x\xff", "/home/x\xff", true},
+		{"/home/x\xff", "/home/x", false},
+		{"/home/x\xff", "/home/y�", false},
+		// Only the bytes that aren't valid.
+		{"/home/x?", "/home/x�", false},
+		{"/home/\x1b[31m", "/home/\x1b[31m", true},
+	} {
+		s := &GUISFTP{Home: "/home/user"}
+		s.setCwd(tc.cwd)
+		if got := s.isCwd(tc.from); got != tc.want {
+			t.Errorf("isCwd(%q) with cwd %q = %v, want %v", tc.from, tc.cwd, got, tc.want)
+		}
+	}
+}

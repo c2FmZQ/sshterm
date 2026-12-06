@@ -119,6 +119,31 @@ func FuzzText(f *testing.F) {
 	})
 }
 
+func TestBanner(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"hello", "hello"},
+		{"line 1\r\nline 2\n\tindented", "line 1\nline 2\n\tindented"},
+		{"\x1b[2J\x1b]0;title\a", "#[2J#]0;title#"},
+		{"csi\u009b31m", "csi#31m"},
+		{"del\x7f", "del#"},
+		{"invoice\u202efdp.exe", "invoice#fdp.exe"},
+		{"a\u2066b\u2069", "a#b#"},
+		// Unlike Text, the rest is as the server sent it.
+		{` /\_/\ `, ` /\_/\ `},
+		{`CORP\user's password:`, `CORP\user's password:`},
+		{"\u26a0\ufe0f maintenance", "\u26a0\ufe0f maintenance"},
+		{"\U0001f468\u200d\U0001f4bb", "\U0001f468\u200d\U0001f4bb"},
+		{"héllo €", "héllo €"},
+		{"a\xffb", "a\ufffdb"},
+	} {
+		if got := Banner(tc.in); got != tc.want {
+			t.Errorf("Banner(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestName(t *testing.T) {
 	for _, tc := range []struct {
 		in, want string

@@ -38,7 +38,7 @@ import (
 // \\, so that the escapes are always those of Text, e.g. a backslash and a
 // zero-width space don't look like the text \u200b. Carriage returns are
 // removed. It is meant for multi-line text received from a remote server,
-// e.g. banners and error messages.
+// e.g. error messages. Banner is for the text that is read as it is.
 func Text(s string) string {
 	var b strings.Builder
 	for i, r := range s {
@@ -59,6 +59,30 @@ func Text(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// Banner returns s with all the control characters, and the bidi overrides
+// and isolates, replaced with '#', except for tabs and newlines, and the
+// bytes that aren't valid UTF-8 with U+FFFD. Carriage returns are removed.
+// Nothing else changes, unlike with Text: it is meant for the multi-line text
+// that a remote server sends to be read as it is, e.g. banners and the
+// prompts of keyboard-interactive authentication, which can have backslashes,
+// like ASCII art and DOMAIN\user, and emoji with variation selectors and
+// joiners. It isn't for text in which two different strings must not look
+// the same, e.g. the names in error messages: use Text.
+func Banner(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n':
+			return r
+		case r == '\r':
+			return -1
+		case isUnsafe(r):
+			return '#'
+		default:
+			return r
+		}
+	}, s)
 }
 
 // DisplayName returns s as is if all its characters are printable and

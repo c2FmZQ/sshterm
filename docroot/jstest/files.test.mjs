@@ -716,6 +716,38 @@ test('files: the width of another tab, older, is not applied', async t => {
   assert.equal(width(), '400px');
 });
 
+test('files: a new tab keeps a width that is not saved yet', async t => {
+  const { panel, app, setState } = setup(t, sftpState({}, { filesWidth: 300 }));
+  const root = document.documentElement;
+  t.cleanup(() => root.style.removeProperty('--sshterm-files-width'));
+  const width = () => root.style.getPropertyValue('--sshterm-files-width');
+  assert.equal(width(), '300px');
+  if (window.matchMedia('(max-width: 700px)').matches) t.skip('the window is too narrow to save a width');
+  const splitter = panel.element.querySelector('.splitter');
+  splitter.focus();
+  splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  await waitFor(() => app.widths, 'the width is saved');
+  const w = parseInt(width(), 10);
+  assert.ok(w > 300, `width ${w}`);
+  // During the sftp session, the app hasn't saved it: the state of a new
+  // tab has the width saved before.
+  const first = panel.screen;
+  const other = { app: new FakeApp(), term: fakeTerm(), state: sftpState({}, { filesWidth: 300 }) };
+  panel.setScreen(other);
+  assert.equal(width(), w + 'px', 'not the one saved before');
+  panel.setScreen(first);
+  assert.equal(width(), w + 'px');
+  // After the session, the states have it.
+  setState(sftpState({}, { filesWidth: w }));
+  other.state = sftpState({}, { filesWidth: w });
+  panel.setScreen(other);
+  assert.equal(width(), w + 'px');
+  // Another window saves another width.
+  other.state = sftpState({}, { filesWidth: 400 });
+  panel.setScreen(other);
+  assert.equal(width(), '400px');
+});
+
 test('files: a failed command shows its error', async t => {
   const { panel, app } = setup(t);
   // The Go app escapes its errors, see errorText: they are shown as is.

@@ -471,3 +471,54 @@ func mustWrite(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 }
+
+// foldFS is a directory of a server whose names are case-insensitive, or
+// not: Lstat isn't used by caseAlias.
+type foldFS struct {
+	globFS
+	names []string
+	err   error
+}
+
+type foldInfo struct {
+	os.FileInfo
+	name string
+}
+
+func (i foldInfo) Name() string { return i.name }
+
+func (f foldFS) ReadDir(string) ([]os.FileInfo, error) {
+	var ll []os.FileInfo
+	for _, n := range f.names {
+		ll = append(ll, foldInfo{name: n})
+	}
+	return ll, f.err
+}
+
+func TestCaseAlias(t *testing.T) {
+	for _, tc := range []struct {
+		names    []string
+		src, dst string
+		want     bool
+	}{
+		// The server found README.md, but the directory only has
+		// readme.md: it is the same file.
+		{[]string{"a", "readme.md"}, "/d/readme.md", "/d/README.md", true},
+		// Both exist: the names are case-sensitive.
+		{[]string{"README.md", "readme.md"}, "/d/readme.md", "/d/README.md", false},
+		{[]string{"readme.md"}, "/d/readme.md", "/d/readme.md", false},
+		{[]string{"readme.md", "notes"}, "/d/notes", "/d/README.md", false},
+		{[]string{"readme.md"}, "/d/readme.md", "/e/README.md", false},
+		{[]string{"other"}, "/d/readme.md", "/d/README.md", false},
+		{[]string{"readme.md"}, "/readme.md", "/README.md", true},
+	} {
+		p := sftpPaths{fs: foldFS{names: tc.names}}
+		if got := p.caseAlias(tc.src, tc.dst); got != tc.want {
+			t.Errorf("caseAlias(%q, %q) in %q = %v, want %v", tc.src, tc.dst, tc.names, got, tc.want)
+		}
+	}
+	p := sftpPaths{fs: foldFS{names: []string{"readme.md"}, err: os.ErrPermission}}
+	if p.caseAlias("/d/readme.md", "/d/README.md") {
+		t.Error("caseAlias() = true when the directory can't be read")
+	}
+}

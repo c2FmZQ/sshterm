@@ -448,6 +448,15 @@ func TestSFTPGUI(t *testing.T) {
 		t.Errorf("ExecSFTP(chmod 00755 sub) = %v", err)
 	}
 	listed(t, a, dir, func(m map[string]app.GUIFileEntry) bool { return m["sub"].Perm == 0o755 })
+	// A mode can start with a dash, like chmod(1)'s: it isn't a flag.
+	if err := execSFTP(t, a, "chmod", "-w", dir+"/sub"); err != nil {
+		t.Errorf("ExecSFTP(chmod -w sub) = %v", err)
+	}
+	listed(t, a, dir, func(m map[string]app.GUIFileEntry) bool { return m["sub"].Perm == 0o555 })
+	if err := execSFTP(t, a, "chmod", "--", "u+w", dir+"/sub"); err != nil {
+		t.Errorf("ExecSFTP(chmod -- u+w sub) = %v", err)
+	}
+	listed(t, a, dir, func(m map[string]app.GUIFileEntry) bool { return m["sub"].Perm == 0o755 })
 	if err := execSFTP(t, a, "cd", dir+"/sub"); err != nil {
 		t.Fatalf("ExecSFTP(cd sub) = %v", err)
 	}
