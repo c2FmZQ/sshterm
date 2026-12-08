@@ -82,12 +82,8 @@ func (a *App) generateKey(name, passphrase, idp, typ string, bits int, resident 
 		if sshPub, err = ssh.NewPublicKey(pub); err != nil {
 			return nil, fmt.Errorf("ssh.NewPublicKey: %w", err)
 		}
-		if passphrase == "" {
-			if privPEM, err = ssh.MarshalPrivateKey(priv, ""); err != nil {
-				return nil, fmt.Errorf("ssh.MarshalPrivateKey: %w", err)
-			}
-		} else if privPEM, err = ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte(passphrase)); err != nil {
-			return nil, fmt.Errorf("ssh.MarshalPrivateKeyWithPassphrase: %w", err)
+		if privPEM, err = marshalPrivateKey(priv, passphrase); err != nil {
+			return nil, err
 		}
 	}
 	k := &key{
@@ -147,7 +143,7 @@ func (a *App) keysCommand() *cli.App {
 						Name:    "type",
 						Aliases: []string{"t"},
 						Value:   "ed25519",
-						Usage:   "The type of key to generate: ecdsa, ecdsa-sk, ed25519, or rsa.",
+						Usage:   "The type of key to generate: ecdsa, ecdsa-sk, ed25519, mldsa44-ed25519, or rsa.",
 					},
 					&cli.IntFlag{
 						Name:    "bits",
@@ -388,27 +384,13 @@ func (a *App) keysCommand() *cli.App {
 					if !exists {
 						return fmt.Errorf("unknown key %q", name)
 					}
-					prompt := func() (string, error) {
-						passphrase, err := a.term.ReadPassword("Enter a NEW passphrase for the private key: ")
-						if err != nil {
-							return "", fmt.Errorf("ReadPassword: %w", err)
-						}
-						passphrase2, err := a.term.ReadPassword("Re-enter the same new passphrase: ")
-						if err != nil {
-							return "", fmt.Errorf("ReadPassword: %w", err)
-						}
-						if passphrase != passphrase2 {
-							return "", fmt.Errorf("passphrase doesn't match")
-						}
-						return passphrase, nil
-					}
 					var privPEM *pem.Block
 					if bytes.HasPrefix(key.Private, []byte("-----BEGIN WEBAUTHN ")) {
 						sk, err := webauthnsk.Unmarshal(key.Private, name, a.term.ReadPassword)
 						if err != nil {
 							return fmt.Errorf("webauthnsk.Unmarshal: %w", err)
 						}
-						pp, err := prompt()
+						pp, err := a.readNewPassphrase()
 						if err != nil {
 							return err
 						}
@@ -421,16 +403,12 @@ func (a *App) keysCommand() *cli.App {
 						if err != nil {
 							return fmt.Errorf("%q: %w", name, err)
 						}
-						pp, err := prompt()
+						pp, err := a.readNewPassphrase()
 						if err != nil {
 							return err
 						}
-						if pp == "" {
-							if privPEM, err = ssh.MarshalPrivateKey(priv, ""); err != nil {
-								return fmt.Errorf("ssh.MarshalPrivateKey: %w", err)
-							}
-						} else if privPEM, err = ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte(pp)); err != nil {
-							return fmt.Errorf("ssh.MarshalPrivateKeyWithPassphrase: %w", err)
+						if privPEM, err = marshalPrivateKey(priv, pp); err != nil {
+							return err
 						}
 					}
 					key.Private = pem.EncodeToMemory(privPEM)
@@ -465,7 +443,7 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					f := files[0]
-					if f.Size > 20480 {
+					if f.Size > 65536 {
 						return fmt.Errorf("file %q is too large: %d", f.Name, f.Size)
 					}
 					content, err := f.ReadAll()
@@ -498,6 +476,26 @@ func (a *App) keysCommand() *cli.App {
 							return fmt.Errorf("ssh.NewPublicKey: %w", err)
 						}
 						key.Public = sshPub.Marshal()
+						// The OpenSSH format can't hold some keys, e.g.
+						// ML-DSA keys, which are imported from PKCS#8
+						// files that sshterm can't decrypt. Offer to
+						// encrypt them, since `keys change-pass` is the
+						// only other way.
+						if !canMarshalOpenSSH(priv) && !isEncryptedPrivateKey(content) &&
+							a.term.Confirm(fmt.Sprintf("Key %q isn't protected by a passphrase. Encrypt it?", name), true) {
+							pp, err := a.readNewPassphrase()
+							if err != nil {
+								return err
+							}
+							privPEM, err := marshalPrivateKey(priv, pp)
+							if err != nil {
+								return err
+							}
+							key.Private = pem.EncodeToMemory(privPEM)
+							if pp == "" {
+								a.term.Printf("The passphrase is empty: key %q is NOT encrypted.\n", name)
+							}
+						}
 					}
 					globalAgent.(*keyRing).ForceRemoveByName(name)
 					a.data.Keys[name] = key
@@ -568,7 +566,7 @@ func (a *App) keysCommand() *cli.App {
 						return nil
 					}
 					f := files[0]
-					if f.Size > 20480 {
+					if f.Size > 65536 {
 						return fmt.Errorf("file %q is too large: %d", f.Name, f.Size)
 					}
 					content, err := f.ReadAll()
@@ -637,6 +635,16 @@ func createKey(t string, b int) (crypto.PublicKey, crypto.PrivateKey, error) {
 			b = 3072
 		}
 		k, err := rsa.GenerateKey(rand.Reader, b)
+		if err != nil {
+			return nil, nil, err
+		}
+		return k.Public(), k, nil
+
+	case "mldsa44-ed25519":
+		if b != 0 {
+			return nil, nil, fmt.Errorf("invalid key length %d", b)
+		}
+		k, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -846,7 +854,7 @@ func (k *key) fetchCert(parentCtx context.Context, pub ssh.PublicKey) ([]byte, e
 		}
 		return nil, fmt.Errorf("%q: status code %q content-type %q", k.Provider, resp.Status, ct)
 	}
-	certBytes, err := io.ReadAll(&io.LimitedReader{R: resp.Body, N: 20480})
+	certBytes, err := io.ReadAll(&io.LimitedReader{R: resp.Body, N: 65536})
 	if err != nil {
 		return nil, fmt.Errorf("%q: %w", k.Provider, err)
 	}
@@ -854,18 +862,24 @@ func (k *key) fetchCert(parentCtx context.Context, pub ssh.PublicKey) ([]byte, e
 }
 
 func (k *key) PrivateKey(rp func(string) (string, error)) (any, error) {
-	priv, err := ssh.ParseRawPrivateKey(k.Private)
-	if err == nil {
-		return priv, nil
-	}
-	if _, ok := err.(*ssh.PassphraseMissingError); !ok || rp == nil {
-		return nil, err
-	}
-	passphrase, err := rp("Enter the passphrase for " + k.Name + ": ")
+	return parsePrivateKey(k.Private, k.Name, rp)
+}
+
+// readNewPassphrase asks for a new passphrase twice. An empty passphrase
+// means no encryption.
+func (a *App) readNewPassphrase() (string, error) {
+	passphrase, err := a.term.ReadPassword("Enter a NEW passphrase for the private key: ")
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("ReadPassword: %w", err)
 	}
-	return ssh.ParseRawPrivateKeyWithPassphrase(k.Private, []byte(passphrase))
+	passphrase2, err := a.term.ReadPassword("Re-enter the same new passphrase: ")
+	if err != nil {
+		return "", fmt.Errorf("ReadPassword: %w", err)
+	}
+	if passphrase != passphrase2 {
+		return "", fmt.Errorf("passphrase doesn't match")
+	}
+	return passphrase, nil
 }
 
 func (k *key) Signer(rp func(string) (string, error)) (ssh.Signer, error) {

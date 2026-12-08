@@ -15,7 +15,7 @@ A key component of the architecture is a WebSocket-to-TCP proxy, such as `TLSPRO
 *   **In-Browser SSH Client:** The entire SSH client runs client-side as a WebAssembly module.
 *   **Terminal Emulation:** Uses xterm.js for a full-featured terminal experience.
 *   **SFTP Support:** Includes an interactive SFTP client for file transfers, and a graphical file manager with previews of text and images.
-*   **Key Management:** Supports generation, import, and export of various SSH key types (RSA, ECDSA, Ed25519, and `ecdsa-sk` via WebAuthn).
+*   **Key Management:** Supports generation, import, and export of various SSH key types (RSA, ECDSA, Ed25519, `mldsa44-ed25519`, and `ecdsa-sk` via WebAuthn).
 *   **SSH Agent:** An in-memory SSH agent implementation allows for agent forwarding.
 *   **Certificate Authentication:** Supports both host and user certificates.
 *   **WebAuthn Support:** `ecdsa-sk` keys can be created and used, leveraging hardware security keys and passkeys. Discoverable (resident) keys can be created on, and later recovered from, a security key.
@@ -210,7 +210,7 @@ Security is paramount for an SSH client. Running in a browser introduces a uniqu
 *   **Sandboxing:** The entire Go application runs within the browser's WebAssembly sandbox. This provides a strong layer of isolation from the user's operating system. The application has no direct access to the local filesystem or other system resources, except through explicit user actions (e.g., file uploads/downloads) or browser APIs (e.g., IndexedDB).
 
 *   **Private Keys:** SSH private keys are stored in the browser's IndexedDB. This data is protected by the browser's same-origin policy, which prevents other websites from accessing it. However, the data is not encrypted at rest by default within IndexedDB. To mitigate this, SSH Term employs strong encryption:
-    *   **Key Encryption:** Individual private keys are encrypted with a user-provided passphrase using the standard OpenSSH keystore format.
+    *   **Key Encryption:** Individual private keys are encrypted with a user-provided passphrase using the standard OpenSSH keystore format. The keys that this format can't hold, e.g. ML-DSA keys, are stored in PKCS#8, encrypted like the WebAuthn keys: AES-256-GCM with a key derived from the passphrase with PBKDF2-HMAC-SHA256 (600,000 iterations), and the public key as additional authenticated data, in a `SSHTERM ENCRYPTED PRIVATE KEY` PEM block.
     *   **Database Backup:** The full database backup feature encrypts the entire dataset using a key derived from a passphrase with **PBKDF2** and then symmetrically encrypted with **XSalsa20-Poly1305** (via `nacl/secretbox`). This ensures that sensitive data, including keys and configuration, is protected when exported.
 
 *   **Cross-Site Scripting (XSS):** The application is a single-page app and does not render any user-provided HTML. The terminal output is handled by xterm.js, which is designed to safely render terminal escape sequences and text. The Content Security Policy (CSP) is set to `default-src 'self'; style-src 'unsafe-inline' 'self'; script-src 'wasm-unsafe-eval' 'self'; base-uri 'none'; form-action 'none';`, which helps to mitigate XSS risks. The `'wasm-unsafe-eval'` is required to compile the Go WASM module.

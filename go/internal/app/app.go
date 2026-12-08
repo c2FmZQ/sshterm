@@ -54,6 +54,11 @@ import (
 
 var backupMagic = []byte{0xe2, 0x9b, 0x94, '0'}
 
+// maxBackupSize is the largest backup that `db backup` makes and `db restore`
+// reads. A key with a certificate is about 1 KB with ed25519, but up to about
+// 23 KB with ML-DSA.
+const maxBackupSize = 4 << 20
+
 const defaultDBName = "sshterm"
 
 type Config struct {
@@ -960,7 +965,7 @@ func (a *App) autoCompleteWords(args []string) []string {
 		if slices.Contains(args, "generate") {
 			if strings.HasPrefix(last, "--type=") {
 				var words []string
-				for _, v := range []string{"ed25519", "ecdsa", "rsa"} {
+				for _, v := range []string{"ed25519", "ecdsa", "ecdsa-sk", "mldsa44-ed25519", "rsa"} {
 					w := "--type=" + v
 					if strings.HasPrefix(w, last) {
 						words = append(words, w)

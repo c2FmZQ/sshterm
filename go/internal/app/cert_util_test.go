@@ -25,6 +25,7 @@ package app
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"io"
@@ -117,6 +118,48 @@ func TestCheckCertificate(t *testing.T) {
 	}
 	if err := checkCertificate(sha512Cert, ssh.HostCert); err != nil {
 		t.Errorf("expected checkCertificate to accept rsa-sha2-512 CA signature, got: %v", err)
+	}
+
+	// Verify ML-DSA and composite ML-DSA/Ed25519 certificates and CA signatures.
+	mldsaPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatalf("mldsa.GenerateKey: %v", err)
+	}
+	mldsaSigner, err := ssh.NewSignerFromKey(mldsaPriv)
+	if err != nil {
+		t.Fatalf("ssh.NewSignerFromKey(mldsa): %v", err)
+	}
+	compPriv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatalf("ssh.GenerateCompositeKey: %v", err)
+	}
+	compSigner, err := ssh.NewSignerFromKey(compPriv)
+	if err != nil {
+		t.Fatalf("ssh.NewSignerFromKey(composite): %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		key     ssh.PublicKey
+		ca      ssh.Signer
+		certTyp uint32
+	}{
+		{"mldsa65 host cert by mldsa65 CA", mldsaSigner.PublicKey(), mldsaSigner, ssh.HostCert},
+		{"composite user cert by composite CA", compSigner.PublicKey(), compSigner, ssh.UserCert},
+		{"composite host cert by mldsa65 CA", compSigner.PublicKey(), mldsaSigner, ssh.HostCert},
+		{"mldsa65 user cert by composite CA", mldsaSigner.PublicKey(), compSigner, ssh.UserCert},
+	} {
+		c := &ssh.Certificate{
+			Key:             tc.key,
+			CertType:        tc.certTyp,
+			ValidPrincipals: []string{"host.example.com"},
+			ValidBefore:     ssh.CertTimeInfinity,
+		}
+		if err := c.SignCert(rand.Reader, tc.ca); err != nil {
+			t.Fatalf("%s: SignCert: %v", tc.name, err)
+		}
+		if err := checkCertificate(c, tc.certTyp); err != nil {
+			t.Errorf("%s: checkCertificate() = %v, want nil", tc.name, err)
+		}
 	}
 }
 

@@ -29,9 +29,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -1934,5 +1936,183 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 	}
 	if !strings.Contains(logs, "client=unknown(via 127.0.0.1:") {
 		t.Errorf("expected logs to contain client=unknown(via 127.0.0.1:...), got:\n%s", logs)
+	}
+}
+
+func TestJumpHostMLDSAAndCompositeKeys(t *testing.T) {
+	newMLDSASigner := func(name string, params mldsa.Parameters) (string, ssh.Signer) {
+		t.Helper()
+		priv, err := mldsa.GenerateKey(params)
+		if err != nil {
+			t.Fatalf("%s: mldsa.GenerateKey: %v", name, err)
+		}
+		signer, err := ssh.NewSignerFromKey(priv)
+		if err != nil {
+			t.Fatalf("%s: ssh.NewSignerFromKey: %v", name, err)
+		}
+		return name, signer
+	}
+	compPriv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatalf("GenerateCompositeKey: %v", err)
+	}
+	compSigner, err := ssh.NewSignerFromKey(compPriv)
+	if err != nil {
+		t.Fatalf("NewSignerFromKey(composite): %v", err)
+	}
+
+	type testKey struct {
+		name   string
+		signer ssh.Signer
+	}
+	var keys []testKey
+	for _, entry := range []struct {
+		name   string
+		params mldsa.Parameters
+	}{
+		{"mldsa-44", mldsa.MLDSA44()},
+		{"mldsa-65", mldsa.MLDSA65()},
+		{"mldsa-87", mldsa.MLDSA87()},
+	} {
+		n, s := newMLDSASigner(entry.name, entry.params)
+		keys = append(keys, testKey{n, s})
+	}
+	keys = append(keys, testKey{"mldsa44-ed25519", compSigner})
+
+	// Build authorized_keys with both direct user keys and cert-authority lines.
+	var ak strings.Builder
+	for _, k := range keys {
+		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.signer.PublicKey())))
+		fmt.Fprintf(&ak, "permitopen=\"internal.example.com:22\" %s %s\n", line, k.name)
+		fmt.Fprintf(&ak, "cert-authority,principals=\"alice@example.com\",permitopen=\"internal.example.com:22\" %s %s-ca\n", line, k.name)
+	}
+	akFile := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(akFile, []byte(ak.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host keys in both OpenSSH composite format and PKCS#8 ML-DSA format.
+	compPEMBlock, err := ssh.MarshalPrivateKey(compPriv, "composite host key")
+	if err != nil {
+		t.Fatalf("ssh.MarshalPrivateKey(composite): %v", err)
+	}
+	compHostKeyFile := filepath.Join(t.TempDir(), "host_key_composite")
+	if err := os.WriteFile(compHostKeyFile, pem.EncodeToMemory(compPEMBlock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mldsaHostPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatalf("mldsa.GenerateKey(host): %v", err)
+	}
+	mldsaHostDER, err := x509.MarshalPKCS8PrivateKey(mldsaHostPriv)
+	if err != nil {
+		t.Fatalf("x509.MarshalPKCS8PrivateKey: %v", err)
+	}
+	mldsaHostKeyFile := filepath.Join(t.TempDir(), "host_key_mldsa65")
+	if err := os.WriteFile(mldsaHostKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: mldsaHostDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	targetAddr, targetHostPub := startMockTargetSSHServer(t, "targetuser", compSigner.PublicKey())
+
+	for _, hostTC := range []struct {
+		name        string
+		hostKeyFile string
+		wantType    string
+	}{
+		{"composite host key", compHostKeyFile, ssh.KeyAlgoMLDSA44Ed25519},
+		{"mldsa65 pkcs8 host key", mldsaHostKeyFile, ssh.KeyAlgoMLDSA65},
+	} {
+		t.Run(hostTC.name, func(t *testing.T) {
+			srv, err := New(Options{
+				AuthorizedKeysFile: akFile,
+				HostKeyFile:        hostTC.hostKeyFile,
+				DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, "tcp", targetAddr)
+				},
+				Logger: log.New(io.Discard, "", 0),
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if got := srv.jumpHost.signer.PublicKey().Type(); got != hostTC.wantType {
+				t.Fatalf("host key type = %q, want %q", got, hostTC.wantType)
+			}
+
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+			wsJumpURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/_ws/" + DefaultJumpEndpointName
+
+			for _, k := range keys {
+				t.Run("pubkey/"+k.name, func(t *testing.T) {
+					jc, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signer.PublicKey(), ssh.PublicKeys(k.signer))
+					if err != nil {
+						t.Fatalf("dialJumpSSHClient: %v", err)
+					}
+					jc.Close()
+				})
+
+				t.Run("cert/"+k.name, func(t *testing.T) {
+					cert := &ssh.Certificate{
+						Key:             k.signer.PublicKey(),
+						Serial:          1,
+						CertType:        ssh.UserCert,
+						KeyId:           "alice-" + k.name,
+						ValidPrincipals: []string{"alice@example.com"},
+						ValidBefore:     ssh.CertTimeInfinity,
+						Permissions: ssh.Permissions{
+							Extensions: map[string]string{
+								"permit-port-forwarding": "",
+							},
+						},
+					}
+					if err := cert.SignCert(rand.Reader, k.signer); err != nil {
+						t.Fatalf("SignCert: %v", err)
+					}
+					certSigner, err := ssh.NewCertSigner(cert, k.signer)
+					if err != nil {
+						t.Fatalf("NewCertSigner: %v", err)
+					}
+					jc, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signer.PublicKey(), ssh.PublicKeys(certSigner))
+					if err != nil {
+						t.Fatalf("dialJumpSSHClient(cert): %v", err)
+					}
+					defer jc.Close()
+
+					if k.name == "mldsa44-ed25519" {
+						tunConn, err := jc.Dial("tcp", "internal.example.com:22")
+						if err != nil {
+							t.Fatalf("jc.Dial: %v", err)
+						}
+						tc, tchans, treqs, err := ssh.NewClientConn(tunConn, "internal.example.com:22", &ssh.ClientConfig{
+							User:            "targetuser",
+							Auth:            []ssh.AuthMethod{ssh.PublicKeys(compSigner)},
+							HostKeyCallback: ssh.FixedHostKey(targetHostPub),
+						})
+						if err != nil {
+							tunConn.Close()
+							t.Fatalf("NewClientConn: %v", err)
+						}
+						targetClient := ssh.NewClient(tc, tchans, treqs)
+						sess, err := targetClient.NewSession()
+						if err != nil {
+							targetClient.Close()
+							t.Fatalf("NewSession: %v", err)
+						}
+						out, err := sess.CombinedOutput("hello")
+						sess.Close()
+						targetClient.Close()
+						if err != nil {
+							t.Fatalf("CombinedOutput: %v", err)
+						}
+						if string(out) != "target-exec:hello" {
+							t.Errorf("output = %q, want %q", out, "target-exec:hello")
+						}
+					}
+				})
+			}
+		})
 	}
 }
