@@ -1,18 +1,18 @@
 module github.com/c2FmZQ/sshterm
 
-go 1.27.4
+go 1.27.5
 
 godebug multipathtcp=0
 
 require (
 	github.com/c2FmZQ/webauthn v0.1.0
 	github.com/c2FmZQ/websocket v0.1.0
-	github.com/chromedp/cdproto v0.160.13
-	github.com/chromedp/chromedp v0.24.2
+	github.com/chromedp/cdproto v0.161.3
+	github.com/chromedp/chromedp v0.24.6
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pkg/sftp v1.13.13
 	github.com/urfave/cli/v2 v2.27.7
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/term v0.48.0
 )

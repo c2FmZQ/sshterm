@@ -41,6 +41,14 @@
 * Show the error in the terminal when the app fails to start or stops with an error. The terminal was removed, and the error with it.
 * Allow `UDPv4` and `UDPv6` PROXY protocol v2 headers in `sshterm-server` `--jump-proxy-protocol` so proxies forwarding QUIC connections (such as `tlsproxy`) are accepted and preserve the client IP.
 
+### :wrench: Misc
+
+* Update go: 1.27.5
+* Update go dependencies:
+  * upgraded golang.org/x/crypto v0.59.0 => v0.60.0
+  * upgraded github.com/chromedp/cdproto v0.160.13 => v0.161.3
+  * upgraded github.com/chromedp/chromedp v0.24.2 => v0.24.6
+
 ## v0.14.0
 
 ### :star2: New features
