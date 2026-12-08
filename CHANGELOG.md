@@ -13,6 +13,8 @@
 * `sftp`: add `mv -T`, which always renames, never moves into a directory, and `mv -n`, which never replaces an existing file.
 * Add `set shortcuts [on|off|toggle]` to turn off all the keyboard shortcuts, e.g. when they interfere with an application, and `"shortcuts": false` in `config.json` to turn them off by default.
 * Change the default ECDSA key size from 256 bits (P-256) to 384 bits (P-384).
+* Add support for generating and using `mldsa44-ed25519` (`ssh-mldsa44-ed25519`) composite keys in `sshterm` (`keys generate`, `config.json` `generateKeys`, and the graphical command panel), and enable `ssh-mldsa44-ed25519`, `ssh-mldsa-44`, `ssh-mldsa-65`, and `ssh-mldsa-87` user keys and certificates on the `sshterm-server` jump host.
+* Plain ML-DSA keys (`ssh-mldsa-44`, `ssh-mldsa-65`, `ssh-mldsa-87`), which the OpenSSH private key format can't hold, can be protected with a passphrase: `keys import` offers to encrypt them. They are encrypted like the WebAuthn keys, with AES-256-GCM and PBKDF2.
 
 ### :lock: Security fixes
 
@@ -28,6 +30,8 @@
 
 ### :wrench: Bug fixes
 
+* `keys change-pass` works with plain ML-DSA keys imported from PKCS#8 files. It failed, and the keys could only be stored unencrypted.
+* `db restore` reads backups of up to 4 MiB. It refused those over 100 KB, which a few ML-DSA keys with certificates reach, about 23 KB each, although `db backup` made them. `db backup` refuses to make a larger backup.
 * `sftp`: files dropped on the terminal are uploaded by a `put` command at the `sftp>` prompt, which is shown, and waits for no other command: the upload ran during the other commands, and mixed its output with theirs. A drop during a command is refused.
 * `sftp`: `chmod` keeps the setuid and setgid bits that it is given, e.g. `chmod 2775 dir`. They were dropped.
 * `sftp`: `chmod` with an octal mode of at most four digits keeps the setuid and setgid bits of a directory, like GNU chmod, e.g. `chmod 755 dir`; `chmod 00755 dir` clears them.

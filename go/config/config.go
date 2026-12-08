@@ -86,7 +86,9 @@ type Config struct {
 	// These keys are passwordless and are intended to be used with an
 	// Identity Provider.
 	GenerateKeys []struct {
-		Name             string `json:"name"`
+		Name string `json:"name"`
+		// Type is the key type to generate: ecdsa, ecdsa-sk, ed25519,
+		// mldsa44-ed25519, or rsa.
 		Type             string `json:"type,omitempty"`
 		Bits             int    `json:"bits,omitempty"`
 		IdentityProvider string `json:"identityProvider,omitempty"`

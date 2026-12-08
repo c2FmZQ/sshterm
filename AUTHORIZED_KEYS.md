@@ -69,7 +69,7 @@ All option values (`principals="..."`, `permitopen="..."`) must be enclosed in d
 > **Notes on Hostnames, Wildcards, and Certificates:**
 > - **No IP Wildcards:** IP wildcard patterns such as `10.0.0.*:22` are rejected at startup. Always use CIDR notation (e.g., `10.0.0.0/24:22`) for IP address ranges.
 > - **Hostname Rules:** Hostname labels may contain `a-z`, `0-9`, `-`, and `_` (plus `*` and `?` wildcards in patterns), and the top-level label must begin with an ASCII letter (or `*`/`?` wildcard in patterns). Brackets `[...]` are only valid around IPv6 addresses and IPv6 CIDRs.
-> - **User Certificate Validation:** Certificates must be SSH user certificates (`ssh.UserCert`) within their `ValidAfter`/`ValidBefore` window, signed with a supported algorithm (`ssh-ed25519`, `ecdsa-sha2-*`, `rsa-sha2-256`, or `rsa-sha2-512`; `ssh-dss` and SHA-1 `ssh-rsa` are rejected).
+> - **User Certificate Validation:** Certificates must be SSH user certificates (`ssh.UserCert`) within their `ValidAfter`/`ValidBefore` window, signed with a supported algorithm (`ssh-ed25519`, `ecdsa-sha2-*`, `rsa-sha2-256`, `rsa-sha2-512`, `ssh-mldsa44-ed25519`, or `ssh-mldsa-{44,65,87}`; `ssh-dss` and SHA-1 `ssh-rsa` are rejected).
 >   - **Critical Options:** `source-address` is verified against the client's IP address—either the direct TCP peer of `sshterm-server`, the client IP extracted from the `X-Forwarded-For` header when a WebSocket connection arrives from a proxy configured via `--trusted-proxies`, or the client IP from the HAProxy PROXY protocol header for `--jump-addr` TCP connections when `--jump-proxy-protocol` is configured. If a trusted proxy omits `X-Forwarded-For` (or sends a malformed one), or a PROXY protocol header is `LOCAL` or `UNKNOWN`, the client IP is unknown and `source-address` never matches; the proxy's own address is never used instead. Any other critical option (such as `force-command`) is rejected.
 >   - **Extensions:** User certificates must include the `permit-port-forwarding` extension (included by default in both OpenSSH `ssh-keygen` and `tlsproxy` user certificates).
 > - **Security Keys (`sk-ecdsa-sha2-nistp256@openssh.com` / `sk-ssh-ed25519@openssh.com`):** Native FIDO2/CTAP2 signatures (`sk-ecdsa-sha2-nistp256@openssh.com` and `sk-ssh-ed25519@openssh.com`) are supported, as well as browser-generated WebAuthn (`ecdsa-sk`) signatures, which use `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` (see [WEBAUTHN-GO.md](WEBAUTHN-GO.md)). Note that because the jump host and the downstream target each establish their own SSH session, using a WebAuthn key for both hops requires authenticating with the security key or passkey twice per connection (once for the jump host and once for the target host).
@@ -80,7 +80,7 @@ All option values (`principals="..."`, `permitopen="..."`) must be enclosed in d
 
 ### 1. Individual User Public Keys with Specific Hosts and Ports
 
-You can authorize individual SSH public keys (`ssh-ed25519`, `ecdsa-sha2-*`, `sk-ecdsa-sha2-nistp256@openssh.com`, `sk-ssh-ed25519@openssh.com`, `ssh-rsa` with SHA-2 signatures) and restrict each key to specific hosts and ports.
+You can authorize individual SSH public keys (`ssh-ed25519`, `ecdsa-sha2-*`, `sk-ecdsa-sha2-nistp256@openssh.com`, `sk-ssh-ed25519@openssh.com`, `ssh-mldsa44-ed25519`, `ssh-mldsa-{44,65,87}`, `ssh-rsa` with SHA-2 signatures) and restrict each key to specific hosts and ports.
 
 Multiple destinations can be specified either by repeating `permitopen="..."` or by separating targets with commas inside a single `permitopen="..."` option:
 

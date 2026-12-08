@@ -2363,6 +2363,7 @@ export class GuiPanel {
             ['ecdsa', 'ecdsa'],
             ['rsa', 'rsa'],
             ['ecdsa-sk', 'ecdsa-sk (security key or passkey)'],
+            ['mldsa44-ed25519', 'mldsa44-ed25519'],
           ],
         },
         { name: 'ecdsaBits', label: 'Bits', type: 'select', value: '384', options: bits.ecdsa, visible: v => v.type === 'ecdsa' },

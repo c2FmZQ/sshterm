@@ -56,6 +56,7 @@ const (
 )
 
 var jumpPubKeyAuthAlgorithms = []string{
+	ssh.KeyAlgoMLDSA44Ed25519,
 	ssh.KeyAlgoED25519,
 	ssh.KeyAlgoSKED25519,
 	ssh.KeyAlgoSKECDSA256,
@@ -67,6 +68,9 @@ var jumpPubKeyAuthAlgorithms = []string{
 	ssh.KeyAlgoECDSA521,
 	ssh.KeyAlgoRSASHA256,
 	ssh.KeyAlgoRSASHA512,
+	ssh.KeyAlgoMLDSA44,
+	ssh.KeyAlgoMLDSA65,
+	ssh.KeyAlgoMLDSA87,
 }
 
 type ipMatcher struct {

@@ -27,6 +27,10 @@ package tests
 
 import (
 	"bytes"
+	"crypto/mldsa"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
 	"net/http"
 	"strings"
 	"syscall/js"
@@ -227,6 +231,229 @@ func TestRSASHA2ForwardedAgent(t *testing.T) {
 		{Type: "3\n", Expect: `\[agent\] test-server requested a signature with key "rsatest"`},
 		{Expect: `(?s)agent-test: sign: ok \(ssh-rsa\).*agent-test: sign-sha512: ok \(rsa-sha2-512\).*agent-test: removeall: agent: failure`},
 		{Wait: time.Second, Type: "\n\n", Expect: prompt},
+		{Type: "exit\n"},
+	})
+
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+func TestCompositeMLDSAKey(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+		{Type: "ep add test-server websocket\n", Expect: prompt},
+		{Type: "keys generate -t mldsa44-ed25519 pqtest\n", Expect: "Enter a passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+		{Type: "foobar\n", Expect: prompt},
+		{Type: "keys list\n", Expect: "ssh-mldsa44-ed25519 .* pqtest\r\n", Do: func(m []string) {
+			pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(m[0]))
+			if err != nil {
+				t.Fatalf("ssh.ParseAuthorizedKey: %v", err)
+			}
+			if _, err := http.Post("/addkey", "text/pem", bytes.NewReader(pub.Marshal())); err != nil {
+				t.Fatalf("http.Post: %v", err)
+			}
+		}},
+		{Type: "keys change-pass pqtest\n", Expect: "Enter the passphrase for pqtest:"},
+		{Type: "foobar\n", Expect: "Enter a NEW passphrase"},
+		{Type: "newpass\n", Expect: "Re-enter the same new passphrase"},
+		{Type: "newpass\n", Expect: "Passphrase changed for key \"pqtest\""},
+		{Expect: prompt},
+		{Type: "agent add pqtest\n", Expect: "Enter the passphrase for pqtest:"},
+		{Type: "newpass\n", Expect: prompt},
+		{Type: "ssh -A testuser@test-server agent-test\n", Expect: `(?s)Host key for test-server.*Choice>`},
+		{Type: "3\n", Expect: `\[agent\] test-server requested a signature with key "pqtest"`},
+		{Expect: `(?s)agent-test: sign: ok \(ssh-mldsa44-ed25519\).*agent-test: removeall: agent: failure`},
+		{Wait: time.Second, Type: "\n\n", Expect: prompt},
+		{Type: "exit\n"},
+	})
+
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+func TestImportMLDSAKey(t *testing.T) {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatalf("mldsa.GenerateKey: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("x509.MarshalPKCS8PrivateKey: %v", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	downloadCh := fileDownloader.wait()
+
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	// The key isn't encrypted, and the OpenSSH format can't hold it:
+	// import offers to encrypt it.
+	fileUploader.enqueue("mldsa.key", "application/octet-stream", int64(len(keyPEM)), keyPEM)
+	script(t, []line{
+		{Expect: prompt},
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+		{Type: "ep add test-server websocket\n", Expect: prompt},
+		{Type: "keys import mldsa\n", Expect: `Key "mldsa" isn't protected by a passphrase. Encrypt it\? \[Y/n\]`},
+		{Type: "Y\n", Expect: "Enter a NEW passphrase"},
+		{Type: "foobar\n", Expect: "Re-enter the same new passphrase"},
+		{Type: "foobar\n", Expect: `New key "mldsa" imported`},
+		{Expect: prompt},
+		{Type: "keys list\n", Expect: "ssh-mldsa-65 .* mldsa\r\n", Do: func(m []string) {
+			pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(m[0]))
+			if err != nil {
+				t.Fatalf("ssh.ParseAuthorizedKey: %v", err)
+			}
+			if _, err := http.Post("/addkey", "text/pem", bytes.NewReader(pub.Marshal())); err != nil {
+				t.Fatalf("http.Post: %v", err)
+			}
+		}},
+		{Type: "keys export --private mldsa\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+	})
+	if file := <-downloadCh; !strings.HasPrefix(string(file.Content), "-----BEGIN SSHTERM ENCRYPTED PRIVATE KEY-----") {
+		t.Errorf("exported key = %q, want an encrypted key", file.Content)
+	}
+
+	// change-pass works, and the key signs.
+	script(t, []line{
+		{Type: "keys change-pass mldsa\n", Expect: "Enter the passphrase for mldsa:"},
+		{Type: "foobar\n", Expect: "Enter a NEW passphrase"},
+		{Type: "newpass\n", Expect: "Re-enter the same new passphrase"},
+		{Type: "newpass\n", Expect: `Passphrase changed for key "mldsa"`},
+		{Expect: prompt},
+		{Type: "agent add mldsa\n", Expect: "Enter the passphrase for mldsa:"},
+		{Type: "newpass\n", Expect: prompt},
+		{Type: "ssh -A testuser@test-server agent-test\n", Expect: `(?s)Host key for test-server.*Choice>`},
+		{Type: "3\n", Expect: `\[agent\] test-server requested a signature with key "mldsa"`},
+		{Expect: `(?s)agent-test: sign: ok \(ssh-mldsa-65\).*agent-test: removeall: agent: failure`},
+		{Wait: time.Second, Type: "\n\n", Expect: prompt},
+	})
+
+	// An empty passphrase stores the key unencrypted, in PKCS#8.
+	script(t, []line{
+		{Type: "keys change-pass mldsa\n", Expect: "Enter the passphrase for mldsa:"},
+		{Type: "newpass\n", Expect: "Enter a NEW passphrase"},
+		{Type: "\n", Expect: "Re-enter the same new passphrase"},
+		{Type: "\n", Expect: `Passphrase changed for key "mldsa"`},
+		{Expect: prompt},
+		{Type: "keys export --private mldsa\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+	})
+	if file := <-downloadCh; !strings.HasPrefix(string(file.Content), "-----BEGIN PRIVATE KEY-----") {
+		t.Errorf("exported key = %q, want a PKCS#8 key", file.Content)
+	}
+
+	// Declining the offer keeps the key as it is.
+	fileUploader.enqueue("mldsa.key", "application/octet-stream", int64(len(keyPEM)), keyPEM)
+	script(t, []line{
+		{Type: "keys import plain\n", Expect: `Encrypt it\? \[Y/n\]`},
+		{Type: "n\n", Expect: `New key "plain" imported`},
+		{Expect: prompt},
+		{Type: "keys export --private plain\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+	})
+	if file := <-downloadCh; !bytes.Equal(file.Content, keyPEM) {
+		t.Errorf("exported key = %q, want %q", file.Content, keyPEM)
+	}
+
+	// Accepting the offer with an empty passphrase says that the key isn't
+	// encrypted.
+	fileUploader.enqueue("mldsa.key", "application/octet-stream", int64(len(keyPEM)), keyPEM)
+	script(t, []line{
+		{Type: "keys import empty\n", Expect: `Encrypt it\? \[Y/n\]`},
+		{Type: "Y\n", Expect: "Enter a NEW passphrase"},
+		{Type: "\n", Expect: "Re-enter the same new passphrase"},
+		{Type: "\n", Expect: `(?s)The passphrase is empty: key "empty" is NOT encrypted.*New key "empty" imported`},
+		{Expect: prompt},
+	})
+
+	script(t, []line{
+		{Type: "exit\n"},
+	})
+	if err := <-result; err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+}
+
+func TestLargeBackup(t *testing.T) {
+	a, err := app.New(appConfig)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	result := make(chan error)
+	go func() {
+		result <- a.Run()
+	}()
+	t.Cleanup(a.Stop)
+
+	downloadCh := fileDownloader.wait()
+
+	// An ML-DSA key is much larger than an ed25519 key. These keys make a
+	// backup that is larger than the old 100 KB limit of `db restore`.
+	const numKeys = 16
+	lines := []line{
+		{Expect: prompt},
+		{Type: "db wipe\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: prompt},
+	}
+	for i := range numKeys {
+		lines = append(lines,
+			line{Type: fmt.Sprintf("keys generate -t mldsa44-ed25519 --idp=none k%02d\n", i), Expect: "Enter a passphrase"},
+			line{Type: "\n", Expect: "Re-enter the same passphrase"},
+			line{Type: "\n", Expect: prompt},
+		)
+	}
+	lines = append(lines,
+		line{Type: "db backup --iter=100000\n", Expect: "Enter a passphrase for the backup:"},
+		line{Type: "foobar\n", Expect: "Enter the same passphrase:"},
+		line{Type: "foobar\n", Expect: prompt},
+		line{Type: "db wipe\n", Expect: `Continue\?`},
+		line{Type: "Y\n", Expect: prompt},
+		line{Type: "keys list\n", Expect: "<none>"},
+		line{Expect: prompt},
+	)
+	script(t, lines)
+
+	file := <-downloadCh
+	if len(file.Content) <= 102400 {
+		t.Fatalf("backup size = %d, want > 102400", len(file.Content))
+	}
+	fileUploader.enqueue(file.Name, file.Type, int64(len(file.Content)), file.Content)
+	script(t, []line{
+		{Type: "db restore\n", Expect: "Enter the passphrase for the backup:"},
+		{Type: "foobar\n", Expect: prompt},
+		{Type: "keys list\n", Expect: fmt.Sprintf(`(?s)ssh-mldsa44-ed25519 .* k00\r\n.*ssh-mldsa44-ed25519 .* k%02d\r\n`, numKeys-1)},
+		{Expect: prompt},
+	})
+
+	// A file larger than the limit is refused before it is read.
+	fileUploader.enqueue("huge.backup", "application/octet-stream", 4<<20+1, []byte("x"))
+	script(t, []line{
+		{Type: "db restore\n", Expect: `Continue\?`},
+		{Type: "Y\n", Expect: `(?s)file "huge.backup" is too large: 4194305.*sshterm> `},
 		{Type: "exit\n"},
 	})
 

@@ -142,6 +142,15 @@ func (a *App) dbCommand() *cli.App {
 					if iter < 100000 || iter > 1000000 {
 						return fmt.Errorf("invalid iter value: must be between 100000 and 1000000")
 					}
+					payload, err := json.Marshal(a.data)
+					if err != nil {
+						return fmt.Errorf("json.Marshal: %w", err)
+					}
+					// Don't make a backup that `db restore` refuses.
+					if size := 40 + secretbox.Overhead + len(payload); size > maxBackupSize {
+						return fmt.Errorf("the backup is too large: %d bytes, the maximum is %d", size, maxBackupSize)
+					}
+
 					passphrase, err := a.term.ReadPassword("Enter a passphrase for the backup: ")
 					if err != nil {
 						return fmt.Errorf("ReadPassword: %w", err)
@@ -152,11 +161,6 @@ func (a *App) dbCommand() *cli.App {
 					}
 					if passphrase != passphrase2 {
 						return fmt.Errorf("passphrase doesn't match")
-					}
-
-					payload, err := json.Marshal(a.data)
-					if err != nil {
-						return fmt.Errorf("json.Marshal: %w", err)
 					}
 
 					salt := make([]byte, 40)
@@ -193,7 +197,7 @@ func (a *App) dbCommand() *cli.App {
 						return nil
 					}
 					f := files[0]
-					if f.Size > 102400 {
+					if f.Size > maxBackupSize {
 						return fmt.Errorf("file %q is too large: %d", f.Name, f.Size)
 					}
 					enc, err := f.ReadAll()

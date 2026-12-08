@@ -14,7 +14,7 @@ The core client is written in Go and compiled to WebAssembly (WASM), allowing it
 *   In-memory SSH agent and agent forwarding.
 *   Public key authentication with certificates.
 *   WebAuthn support for security keys and passkeys.
-*   Generate, import, and export SSH keys (rsa, ecdsa, ecdsa-sk, ed25519).
+*   Generate, import, and export SSH keys (rsa, ecdsa, ecdsa-sk, ed25519, mldsa44-ed25519).
 *   Backup and restore configuration and keys.
 *   Keyboard-interactive authentication.
 *   Persistence of data to browser local storage.
@@ -236,7 +236,7 @@ Here is an example with explanations of the fields:
     *   `key`: The public key of the host.
 *   `generateKeys`: Can be used to generate new SSH keys on first use. Keys that already exist with the same names are kept.
     *   `name`: The name to give the new key.
-    *   `type`: The key type (e.g., `ecdsa`, `ecdsa-sk`, `ed25519`, `rsa`).
+    *   `type`: The key type (e.g., `ecdsa`, `ecdsa-sk`, `ed25519`, `mldsa44-ed25519`, `rsa`).
     *   `bits`: Optional key size in bits.
     *   `identityProvider`: If specified, the application will send a request to this URL to get the newly generated public key signed, creating a certificate. If unset, the default identity provider is used, see `identityProvider` above. Use `"none"` for a key without an identity provider.
     *   `addToAgent`: If `true`, the new key will be automatically added to the in-memory agent.
@@ -380,7 +380,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 
 *   `keys list` - Lists all keys.
 *   `keys generate [options] <name>` - Generates a new key.
-    *   `-t, --type <type>`: The type of key to generate (`ecdsa`, `ecdsa-sk`, `ed25519`, `rsa`).
+    *   `-t, --type <type>`: The type of key to generate (`ecdsa`, `ecdsa-sk`, `ed25519`, `mldsa44-ed25519`, `rsa`).
     *   `-b, --bits <bits>`: The key size in bits.
     *   `--idp <url>|none`: The URL of the identity provider to use, or `none`. The default is set with `set idp`.
     *   `-r, --resident`: Request a discoverable (resident) key on the security key. Only valid with `--type ecdsa-sk`.
@@ -389,7 +389,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 *   `keys delete <name>` - Deletes a key.
 *   `keys show <name>` - Shows a key's public part and certificate details.
 *   `keys change-pass <name>` - Changes a key's passphrase.
-*   `keys import <name>` - Imports a private key from a file.
+*   `keys import <name>` - Imports a private key from a file. A key that the OpenSSH format can't hold, e.g. an ML-DSA key in a PKCS#8 file, is offered to be encrypted with a passphrase when it isn't already.
 *   `keys export [--private] <name>` - Exports a key. With `--private`, exports the private key.
 *   `keys import-cert <key-name>` - Imports a certificate for an existing key.
 
@@ -426,7 +426,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 *   `db persist [on|off|toggle]` - Manages whether the database is persisted to local storage.
 *   `db wipe` - Deletes everything from the database.
 *   `db backup [--iter <n>]` - Creates an encrypted backup of the database (`--iter` sets the PBKDF2 iteration count, default `600000`).
-*   `db restore` - Restores the database from a backup.
+*   `db restore` - Restores the database from a backup. Backups are at most 4 MiB.
 
 #### SFTP Commands (for use within an `sftp` session)
 
