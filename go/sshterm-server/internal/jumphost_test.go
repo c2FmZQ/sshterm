@@ -33,6 +33,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -1049,17 +1050,21 @@ func TestJumpHostTrustedProxiesXForwardedFor(t *testing.T) {
 	}
 }
 
-// webAuthnTestSigner is a Signer for an sk-ecdsa-sha2-nistp256@openssh.com
-// key that produces webauthn-sk-ecdsa-sha2-nistp256@openssh.com signatures,
-// like the browser app does with an ecdsa-sk key.
+// webAuthnTestSigner is a Signer for an sk-ecdsa-sha2-nistp{256,384}@openssh.com
+// key that produces webauthn-sk-ecdsa-sha2-nistp{256,384}@openssh.com
+// signatures, like the browser app does with an ecdsa-sk key.
 type webAuthnTestSigner struct {
 	priv *ecdsa.PrivateKey
 	pub  ssh.PublicKey
 }
 
-func newWebAuthnTestSigner(t *testing.T) *webAuthnTestSigner {
+func newWebAuthnTestSigner(t *testing.T, curve elliptic.Curve) *webAuthnTestSigner {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	keyAlgo, nistID := ssh.KeyAlgoSKECDSA256, "nistp256"
+	if curve == elliptic.P384() {
+		keyAlgo, nistID = ssh.KeyAlgoSKECDSA384, "nistp384"
+	}
+	priv, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1069,9 +1074,9 @@ func newWebAuthnTestSigner(t *testing.T) *webAuthnTestSigner {
 		Key         []byte
 		Application string
 	}{
-		ssh.KeyAlgoSKECDSA256,
-		"nistp256",
-		elliptic.Marshal(elliptic.P256(), priv.PublicKey.X, priv.PublicKey.Y),
+		keyAlgo,
+		nistID,
+		elliptic.Marshal(curve, priv.PublicKey.X, priv.PublicKey.Y),
 		"ssh:",
 	}))
 	if err != nil {
@@ -1096,14 +1101,24 @@ func (s *webAuthnTestSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, 
 		Counter           uint32
 		MessageDigest     []byte `ssh:"rest"`
 	}{appHash[:], flags, counter, clientDataHash[:]})
-	digest := sha256.Sum256(signed)
-	r, ss, err := ecdsa.Sign(rand, s.priv, digest[:])
+	// The application and clientData digests are always SHA-256, but the
+	// ECDSA signature over the authenticator data uses the curve's hash.
+	format := ssh.SigAlgoWebAuthnSKECDSA256
+	var digest []byte
+	if s.priv.Curve == elliptic.P384() {
+		format = ssh.SigAlgoWebAuthnSKECDSA384
+		d := sha512.Sum384(signed)
+		digest = d[:]
+	} else {
+		d := sha256.Sum256(signed)
+		digest = d[:]
+	}
+	r, ss, err := ecdsa.Sign(rand, s.priv, digest)
 	if err != nil {
 		return nil, err
 	}
 	return &ssh.Signature{
-		//Format: ssh.SigAlgoWebAuthnSKECDSA256,
-		Format: "webauthn-sk-ecdsa-sha2-nistp256@openssh.com",
+		Format: format,
 		Blob:   ssh.Marshal(struct{ R, S *big.Int }{r, ss}),
 		Rest: ssh.Marshal(struct {
 			Flags      byte
@@ -1116,8 +1131,21 @@ func (s *webAuthnTestSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, 
 }
 
 func TestJumpHostWebAuthnSignature(t *testing.T) {
-	t.Skip()
-	signer := newWebAuthnTestSigner(t)
+	for _, tc := range []struct {
+		name  string
+		curve elliptic.Curve
+	}{
+		{"P256", elliptic.P256()},
+		{"P384", elliptic.P384()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testJumpHostWebAuthnSignature(t, tc.curve)
+		})
+	}
+}
+
+func testJumpHostWebAuthnSignature(t *testing.T, curve elliptic.Curve) {
+	signer := newWebAuthnTestSigner(t, curve)
 	keyLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
 
 	targetAddr, targetHostPub := startMockTargetSSHServer(t, "targetuser", signer.PublicKey())
