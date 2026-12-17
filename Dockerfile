@@ -1,4 +1,6 @@
 FROM golang:1.27.5-alpine3.24 AS build
+# Allow downloading go1.28rc1 until golang:1.28.0-alpine3.24 is published.
+ENV GOTOOLCHAIN=auto
 RUN apk update && apk upgrade
 RUN apk add ca-certificates
 
@@ -17,6 +19,6 @@ COPY --from=build /go/bin/sshterm-server /bin/
 
 EXPOSE 8080
 USER 1000:1000
-ENV GODEBUG="clobberfree=1,http2xconnect=1"
+ENV GODEBUG="clobberfree=1"
 
 ENTRYPOINT ["/bin/sshterm-server", "--addr=:8080"]

@@ -2,7 +2,7 @@
 
 cd $(dirname $0)
 
-export GOTOOLCHAIN="go$(cat ../.goversion)"
+export GOTOOLCHAIN="go$(sed -re 's/\.0-rc\.([0-9]+)$/rc\1/' ../.goversion)"
 if [[ -e ../version.sh ]]; then
   source ../version.sh
 fi
