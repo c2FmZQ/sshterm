@@ -256,18 +256,38 @@ func TestWebPGroupsAllowed(t *testing.T) {
 
 // A JPEG image with too many scans is refused before it is decoded.
 func TestJPEGScans(t *testing.T) {
-	data := encodeJPEG(t, image.NewGray(image.Rect(0, 0, 64, 64)))
+	data := encodeJPEG(t, image.NewGray(image.Rect(0, 0, 8, 8)))
+	sof0 := bytes.Index(data, []byte{0xff, 0xc0})
 	sos := bytes.Index(data, []byte{0xff, 0xda})
 	eoi := len(data) - 2
-	if sos < 0 || !bytes.Equal(data[eoi:], []byte{0xff, 0xd9}) {
+	if sof0 < 0 || sos < 0 || !bytes.Equal(data[eoi:], []byte{0xff, 0xd9}) {
 		t.Fatal("unexpected jpeg")
 	}
-	// withScans returns the image with its scan n times: image/jpeg decodes
-	// each one.
+	// Build a progressive (SOF2) 1-block grayscale JPEG with n distinct, valid
+	// progressive scans: DC (0..0) followed by single-coefficient AC initial
+	// (0->1) and refinement (1->0) scans. Go 1.28's image/jpeg enforces both
+	// ITU-T T.81 progressive scan consistency and a 100-scan cap.
 	withScans := func(n int) []byte {
 		out := slices.Clone(data[:sos])
-		for range n {
-			out = append(out, data[sos:eoi]...)
+		out[sof0+1] = 0xc2 // SOF2 (progressive)
+		addScan := func(ss, se, ah, al, entropy byte) {
+			out = append(out,
+				0xff, 0xda, 0x00, 0x08, // SOS marker + length
+				0x01, 0x01, 0x00, // 1 component (id 1, dc=0, ac=0)
+				ss, se, (ah<<4)|al,
+				entropy,
+			)
+		}
+		count := 0
+		addScan(0, 0, 0, 0, 0x00) // DC delta 0 (00)
+		count++
+		for k := byte(1); k <= 63 && count < n; k++ {
+			addScan(k, k, 0, 1, 0xa0) // AC EOB (1010)
+			count++
+		}
+		for k := byte(1); k <= 63 && count < n; k++ {
+			addScan(k, k, 1, 0, 0xa0) // AC refine EOB (1010)
+			count++
 		}
 		return append(out, data[eoi:]...)
 	}

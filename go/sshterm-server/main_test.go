@@ -115,15 +115,9 @@ func stripGODEBUG(env []string) []string {
 }
 
 func TestStandaloneDefaultH2XConnect(t *testing.T) {
-	switch os.Getenv("SSHTERM_H2XCONNECT_MODE") {
-	case "default":
+	if os.Getenv("SSHTERM_H2XCONNECT_MODE") == "default" {
 		if !checkServerEnableConnectSetting(t) {
 			t.Fatal("expected SETTINGS_ENABLE_CONNECT_PROTOCOL=1 by default in sshterm-server")
-		}
-		return
-	case "disabled":
-		if checkServerEnableConnectSetting(t) {
-			t.Fatal("expected SETTINGS_ENABLE_CONNECT_PROTOCOL to be omitted when GODEBUG=http2xconnect=0")
 		}
 		return
 	}
@@ -133,14 +127,6 @@ func TestStandaloneDefaultH2XConnect(t *testing.T) {
 		cmd.Env = append(stripGODEBUG(os.Environ()), "SSHTERM_H2XCONNECT_MODE=default")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("default subprocess failed: %v\n%s", err, out)
-		}
-	})
-
-	t.Run("explicit_opt_out_respected", func(t *testing.T) {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestStandaloneDefaultH2XConnect$")
-		cmd.Env = append(stripGODEBUG(os.Environ()), "GODEBUG=http2xconnect=0", "SSHTERM_H2XCONNECT_MODE=disabled")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("opt-out subprocess failed: %v\n%s", err, out)
 		}
 	})
 }

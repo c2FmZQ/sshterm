@@ -722,11 +722,10 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		HTTP2: &http.HTTP2Config{
-			// TODO: Set EnableConnectProtocol: true once Go 1.28+
-			// (golang/go@e29e95265674) is used, replacing GODEBUG=http2xconnect=1.
-			SendPingTimeout:  30 * time.Second,
-			PingTimeout:      15 * time.Second,
-			WriteByteTimeout: writeWait,
+			EnableConnectProtocol: true,
+			SendPingTimeout:       30 * time.Second,
+			PingTimeout:           15 * time.Second,
+			WriteByteTimeout:      writeWait,
 		},
 	}
 
