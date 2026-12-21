@@ -12,7 +12,7 @@ require (
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pkg/sftp v1.13.13
 	github.com/urfave/cli/v2 v2.27.7
-	golang.org/x/crypto v0.60.0
+	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.48.0
 	golang.org/x/term v0.49.0
 )
@@ -25,8 +25,8 @@ require (
 	github.com/russross/blackfriday/v2 v2.1.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/xrash/smetrics v0.0.0-20261013231157-39c47d93efba // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
 
-replace golang.org/x/crypto => github.com/rthellend/crypto v0.0.0-20261210195032-65c5db9c3f80
+replace golang.org/x/crypto => github.com/rthellend/crypto v0.0.0-20261221194909-f2db35ba362b
