@@ -993,6 +993,16 @@ func (a *App) autoCompleteWords(args []string) []string {
 				}
 				return words
 			}
+			if slices.Contains(args, "--type=ecdsa-sk") && strings.HasPrefix(last, "--bits=") {
+				var words []string
+				for _, v := range []string{"256", "384"} {
+					w := "--bits=" + v
+					if strings.HasPrefix(w, last) {
+						words = append(words, w)
+					}
+				}
+				return words
+			}
 		}
 	}
 	if args[0] == "ca" && len(args) == 3 && (args[1] == "delete" || args[1] == "add-hostname" || args[1] == "remove-hostname") {

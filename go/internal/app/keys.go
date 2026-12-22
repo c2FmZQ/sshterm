@@ -61,10 +61,16 @@ func (a *App) generateKey(name, passphrase, idp, typ string, bits int, resident 
 		return nil, errors.New("resident keys require key type ecdsa-sk")
 	}
 	if typ == "ecdsa-sk" {
-		if bits != 0 && bits != 256 {
+		var keyType string
+		switch bits {
+		case 0, 256:
+			keyType = webauthnsk.KeyTypeP256
+		case 384:
+			keyType = webauthnsk.KeyTypeP384
+		default:
 			return nil, fmt.Errorf("invalid key length %d", bits)
 		}
-		sk, err := webauthnsk.Create(name, resident)
+		sk, err := webauthnsk.Create(name, resident, keyType)
 		if err != nil {
 			return nil, fmt.Errorf("webauthnsk.Create: %w", err)
 		}
@@ -148,7 +154,7 @@ func (a *App) keysCommand() *cli.App {
 					&cli.IntFlag{
 						Name:    "bits",
 						Aliases: []string{"b"},
-						Usage:   "The key size in bits.",
+						Usage:   "The key size in bits. ecdsa: 256, 384 (default), or 521. ecdsa-sk: 256 (default) or 384. rsa: 2048, 3072 (default), or 4096.",
 					},
 					&cli.StringFlag{
 						Name:  "idp",

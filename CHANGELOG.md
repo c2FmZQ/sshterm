@@ -1,5 +1,12 @@
 # SSH Term Release Notes
 
+## next
+
+### :star2: New features
+
+* `ecdsa-sk` keys can use ECDSA P-384 (`sk-ecdsa-sha2-nistp384@openssh.com`) with `keys generate -t ecdsa-sk -b 384`, or `"bits": 384` in the `generateKeys` of `config.json`. The default is still P-256, which more authenticators support. `keys discover` recovers both P-256 and P-384 resident keys.
+* `sshterm-server`: the jump host accepts `sk-ecdsa-sha2-nistp384@openssh.com` keys and certificates, and the browser's WebAuthn signatures of `ecdsa-sk` keys (`webauthn-sk-ecdsa-sha2-nistp256@openssh.com` and `webauthn-sk-ecdsa-sha2-nistp384@openssh.com`).
+
 ## v0.15.0
 
 ### :star2: New features
