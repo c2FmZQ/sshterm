@@ -29,4 +29,4 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 )
 
-replace golang.org/x/crypto => github.com/rthellend/crypto v0.0.0-20261221194909-f2db35ba362b
+replace golang.org/x/crypto => github.com/rthellend/crypto v0.0.0-20261222145543-f2bd88e97ac0
