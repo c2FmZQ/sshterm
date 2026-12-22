@@ -939,7 +939,9 @@ test('generate a key', async t => {
   await generate([['name', 'k3'], ['type', 'ecdsa'], ['ecdsaBits', '521']], ['keys', 'generate', '--type=ecdsa', '--bits=521', 'k3']);
   await generate([['name', 'k4'], ['type', 'rsa']], ['keys', 'generate', '--type=rsa', '--bits=3072', 'k4']);
   await generate([['name', 'k5'], ['type', 'ecdsa-sk'], ['resident', true], ['idp', 'https://idp.example.com']],
-    ['keys', 'generate', '--type=ecdsa-sk', '--resident', '--idp=https://idp.example.com', 'k5']);
+    ['keys', 'generate', '--type=ecdsa-sk', '--bits=256', '--resident', '--idp=https://idp.example.com', 'k5']);
+  await generate([['name', 'k5a'], ['type', 'ecdsa-sk'], ['ecdsaSKBits', '384']],
+    ['keys', 'generate', '--type=ecdsa-sk', '--bits=384', 'k5a']);
   await generate([['name', 'k5b'], ['type', 'mldsa44-ed25519']], ['keys', 'generate', '--type=mldsa44-ed25519', 'k5b']);
   // The options of other types are ignored.
   await generate([['name', 'k6'], ['type', 'ecdsa'], ['ecdsaBits', '384'], ['resident', true], ['type', 'ed25519']],
@@ -966,7 +968,7 @@ test('generate a key', async t => {
   fill(d, 'type', 'rsa');
   assert.deepEqual(shown(), ['Name', 'Type', 'Bits', 'Identity provider URL (optional)']);
   fill(d, 'type', 'ecdsa-sk');
-  assert.deepEqual(shown(), ['Name', 'Type', 'Discoverable (resident) key', 'Identity provider URL (optional)']);
+  assert.deepEqual(shown(), ['Name', 'Type', 'Bits', 'Discoverable (resident) key', 'Identity provider URL (optional)']);
   fill(d, 'type', 'mldsa44-ed25519');
   assert.deepEqual(shown(), ['Name', 'Type', 'Identity provider URL (optional)']);
   cancel(d);

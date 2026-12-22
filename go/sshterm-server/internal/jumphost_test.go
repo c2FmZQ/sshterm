@@ -1103,10 +1103,10 @@ func (s *webAuthnTestSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, 
 	}{appHash[:], flags, counter, clientDataHash[:]})
 	// The application and clientData digests are always SHA-256, but the
 	// ECDSA signature over the authenticator data uses the curve's hash.
-	format := ssh.SigAlgoWebAuthnSKECDSA256
+	format := ssh.KeyAlgoWebAuthnSKECDSA256
 	var digest []byte
 	if s.priv.Curve == elliptic.P384() {
-		format = ssh.SigAlgoWebAuthnSKECDSA384
+		format = ssh.KeyAlgoWebAuthnSKECDSA384
 		d := sha512.Sum384(signed)
 		digest = d[:]
 	} else {
