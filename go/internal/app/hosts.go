@@ -32,17 +32,16 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func (a *App) addHost(name, key string) error {
-	var hk []byte
-	if key != "" {
-		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key))
-		if err != nil {
-			return err
-		}
-		hk = pub.Marshal()
+// parseHostKey parses a host key of the config. It returns nil if key is empty.
+func parseHostKey(key string) ([]byte, error) {
+	if key == "" {
+		return nil, nil
 	}
-	a.data.Hosts[name] = &host{Name: name, Key: hk}
-	return nil
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key))
+	if err != nil {
+		return nil, err
+	}
+	return pub.Marshal(), nil
 }
 
 func (a *App) hostsCommand() *cli.App {
@@ -73,11 +72,13 @@ func (a *App) hostsCommand() *cli.App {
 					a.term.Printf("%*s %s\n", -szName, "Name", "Host key fingerprint")
 					for _, n := range names {
 						host := a.data.Hosts[n]
-						fp := "n/a"
-						if key, err := ssh.ParsePublicKey(host.Key); err == nil {
-							fp = ssh.FingerprintSHA256(key)
+						keys := host.publicKeys()
+						if len(keys) == 0 {
+							a.term.Printf("%*s %s\n", -szName, host.Name, "n/a")
 						}
-						a.term.Printf("%*s %s\n", -szName, host.Name, fp)
+						for _, key := range keys {
+							a.term.Printf("%*s %s (%s)\n", -szName, host.Name, ssh.FingerprintSHA256(key), key.Type())
+						}
 					}
 					return nil
 				},

@@ -74,8 +74,8 @@ type Config struct {
 	} `json:"endpoints,omitempty"`
 
 	// Hosts is a list of known hosts and their host keys. It is used for
-	// host key authentication. For hosts that use certificates, use
-	// Authorities instead.
+	// host key authentication. A host that has several keys has an entry for
+	// each one. For hosts that use certificates, use Authorities instead.
 	Hosts []struct {
 		Name string `json:"name"`
 		Key  string `json:"key,omitempty"`

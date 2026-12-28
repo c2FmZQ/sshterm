@@ -97,8 +97,14 @@ function fullState(overrides = {}) {
       { name: 'ep2', url: './websocket' },
     ],
     hosts: [
-      { name: 'ep1', type: 'ssh-ed25519', fingerprint: 'SHA256:hhh', publicKey: 'ssh-ed25519 AAAAhhh ep1' },
-      { name: 'other', type: 'ssh-rsa', fingerprint: 'SHA256:iii' },
+      { name: 'ep1', keys: [{ type: 'ssh-ed25519', fingerprint: 'SHA256:hhh', publicKey: 'ssh-ed25519 AAAAhhh ep1' }] },
+      { name: 'nokey', keys: [] },
+      {
+        name: 'other', keys: [
+          { type: 'ssh-rsa', fingerprint: 'SHA256:iii', publicKey: 'ssh-rsa AAAAiii other' },
+          { type: 'ssh-ed25519', fingerprint: 'SHA256:jjj', publicKey: 'ssh-ed25519 AAAAjjj other' },
+        ],
+      },
     ],
     authorities: [
       { name: 'ca1', fingerprint: 'SHA256:ccc', hostnames: ['a.example.com', '*.b.example.com'], publicKey: 'ssh-ed25519 AAAAccc ca1' },
@@ -582,8 +588,10 @@ test('panel shows the endpoints, hosts, and authorities', async t => {
   assert.deepEqual(texts(item(panel, 'Endpoints', 'ep2'), '.detail'), ['./websocket']);
   assert.deepEqual(menuLabels(item(panel, 'Endpoints', 'ep1')), ['Connect…', 'Delete']);
 
-  assert.deepEqual(texts(item(panel, 'Known hosts', 'other'), '.detail'), ['ssh-rsa SHA256:iii']);
-  assert.deepEqual(menuLabels(item(panel, 'Known hosts', 'other')), ['Connect…', 'Delete']);
+  assert.deepEqual(texts(item(panel, 'Known hosts', 'other'), '.detail'), ['ssh-rsa SHA256:iii', 'ssh-ed25519 SHA256:jjj']);
+  assert.deepEqual(menuLabels(item(panel, 'Known hosts', 'other')), ['Connect…', 'Copy public keys', 'Delete']);
+  assert.deepEqual(texts(item(panel, 'Known hosts', 'nokey'), '.detail'), []);
+  assert.deepEqual(menuLabels(item(panel, 'Known hosts', 'nokey')), ['Connect…', 'Delete']);
   assert.deepEqual(menuLabels(item(panel, 'Known hosts', 'ep1')), ['Connect…', 'Copy public key', 'Delete']);
 
   assert.deepEqual(texts(item(panel, 'Certificate authorities', 'ca1'), '.detail'), ['SHA256:ccc', 'Hostnames: a.example.com, *.b.example.com']);
@@ -615,7 +623,7 @@ test('panel shows the settings and the connect options', async t => {
   assert.deepEqual(options(field(panel, 'Connect', 'Key')), ['', 'k1', 'k2']);
   assert.equal(field(panel, 'Connect', 'Key').options[0].textContent, 'Automatic');
   const host = field(panel, 'Connect', 'Host');
-  assert.deepEqual(options(host.list), ['ep1', 'ep2', 'other']);
+  assert.deepEqual(options(host.list), ['ep1', 'ep2', 'nokey', 'other']);
   const jump = field(panel, 'Connect', 'Jump hosts');
   assert.deepEqual(options(jump.list), ['none', 'ep1', 'ep2']);
   assert.equal(jump.placeholder, 'ep2');
@@ -682,7 +690,7 @@ test('panel shows names as text, not HTML', async t => {
     version: html,
     keys: [{ name: html, type: html, fingerprint: html, provider: html }],
     endpoints: [{ name: html, url: html, hostname: html }],
-    hosts: [{ name: html, type: html, fingerprint: html }],
+    hosts: [{ name: html, keys: [{ type: html, fingerprint: html, publicKey: html }] }],
     authorities: [{ name: html, fingerprint: html, hostnames: [html] }],
     agent: { locked: false, keys: [{ name: html, type: html, fingerprint: html }] },
   }));
@@ -893,6 +901,7 @@ test('copy the public keys', async t => {
   await copy(() => choose(panel, 'Keys', 'k1', 'Copy cert-authority line'), 'cert-authority,principals="alice" ssh-ed25519 AAAAca',
     'Copied the cert-authority line of the authority of k1');
   await copy(() => choose(panel, 'Known hosts', 'ep1', 'Copy public key'), 'ssh-ed25519 AAAAhhh ep1', 'Copied the host key of ep1');
+  await copy(() => choose(panel, 'Known hosts', 'other', 'Copy public keys'), 'ssh-rsa AAAAiii other\nssh-ed25519 AAAAjjj other', 'Copied the host keys of other');
   await copy(() => choose(panel, 'Certificate authorities', 'ca1', 'Copy public key'), 'ssh-ed25519 AAAAccc ca1', 'Copied the public key of ca1');
   // Copying runs no command, and the panel stays open.
   assert.equal(app.calls.length, 0, 'commands');
@@ -1073,7 +1082,7 @@ test('known host commands', async t => {
   choose(panel, 'Known hosts', 'other', 'Delete');
   let d = await openDialog();
   assert.equal(title(d), 'Delete known host');
-  assert.deepEqual(messages(d), ['Delete the host key of other?']);
+  assert.deepEqual(messages(d), ['Delete the host keys of other?']);
   cancel(d);
   await sleep(50);
   assert.equal(app.calls.length, 0);

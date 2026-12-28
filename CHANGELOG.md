@@ -1,5 +1,18 @@
 # SSH Term Release Notes
 
+## next
+
+### :star2: New features
+
+* Handle the servers that have several host keys:
+  * All the keys of a known host are saved, and shown by `hosts list`, `ep list`, and the command panel. In `config.json`, a host with several keys has several entries in `hosts` with the same name. Only the last one was used.
+  * The other keys of a server that is already trusted are learned when it announces them, with OpenSSH's `hostkeys-00@openssh.com` extension, and proves that it owns them. The keys that it doesn't have anymore are forgotten. The hosts of `config.json` don't change.
+* `sshterm-server`: `--host-key` can be repeated. The keys are all in `/config.json`, and are announced to the clients, e.g. OpenSSH's `UpdateHostKeys`, so that a key can be replaced without a warning.
+
+### :wrench: Bug fixes
+
+* Ask the server for a host key that is already known. When a server had several keys, e.g. a new ECDSA key in addition to the known Ed25519 one, SSH Term could report that its host key changed, or ask to trust a certificate from an unknown authority, although the server still had the known key.
+
 ## v0.15.0
 
 ### :star2: New features

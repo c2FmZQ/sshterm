@@ -36,6 +36,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,8 @@ import (
 	"github.com/c2FmZQ/websocket"
 	"github.com/pires/go-proxyproto"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/c2FmZQ/sshterm/internal/hostkeys"
 )
 
 // DefaultJumpEndpointName is the WebSocket route name and fallback endpoint
@@ -115,7 +118,10 @@ func parseTrustedProxies(specs []string) ([]ipMatcher, error) {
 }
 
 type jumpHost struct {
-	signer             ssh.Signer
+	// signers are the host keys, in order of preference. A connection uses
+	// the first one of each type. All of them are announced to the clients,
+	// see announceHostKeys.
+	signers            []ssh.Signer
 	authorizedKeysFile string
 	dialContext        func(ctx context.Context, network, address string) (net.Conn, error)
 	lookupIP           func(ctx context.Context, host string) ([]net.IPAddr, error)
@@ -162,7 +168,7 @@ func (j *jumpHost) logf(format string, args ...any) {
 	}
 }
 
-func newJumpHost(authorizedKeysFile, hostKeyFile string, dialContext func(ctx context.Context, network, address string) (net.Conn, error), logger *log.Logger) (*jumpHost, error) {
+func newJumpHost(authorizedKeysFile string, hostKeyFiles []string, dialContext func(ctx context.Context, network, address string) (net.Conn, error), logger *log.Logger) (*jumpHost, error) {
 	akBytes, err := os.ReadFile(authorizedKeysFile)
 	if err != nil {
 		return nil, fmt.Errorf("reading authorized_keys file: %w", err)
@@ -172,43 +178,39 @@ func newJumpHost(authorizedKeysFile, hostKeyFile string, dialContext func(ctx co
 		return nil, err
 	}
 
-	var signer ssh.Signer
-	if hostKeyFile != "" {
-		hkBytes, err := os.ReadFile(hostKeyFile)
+	var signers []ssh.Signer
+	for _, file := range hostKeyFiles {
+		signer, err := loadHostKey(file)
 		if err != nil {
-			return nil, fmt.Errorf("reading host key file: %w", err)
+			return nil, err
 		}
-		signer, err = ssh.ParsePrivateKey(hkBytes)
-		if err != nil {
-			return nil, fmt.Errorf("parsing host key file: %w", err)
-		}
-		if signer.PublicKey().Type() == ssh.KeyAlgoDSA {
-			return nil, errors.New("DSA host keys are not supported")
-		}
-		if signer.PublicKey().Type() == ssh.KeyAlgoRSA {
-			if mas, ok := signer.(ssh.MultiAlgorithmSigner); ok {
-				signer, err = ssh.NewSignerWithAlgorithms(mas, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256})
-				if err != nil {
-					return nil, fmt.Errorf("restricting RSA host key algorithms: %w", err)
-				}
+		for _, s := range signers {
+			if bytes.Equal(s.PublicKey().Marshal(), signer.PublicKey().Marshal()) {
+				return nil, fmt.Errorf("host key file %q: duplicate key", file)
 			}
 		}
-	} else {
+		if logger != nil && slices.ContainsFunc(signers, func(s ssh.Signer) bool { return s.PublicKey().Type() == signer.PublicKey().Type() }) {
+			logger.Printf("host key file %q: there is another %s key before it; this one is only announced to the clients", file, signer.PublicKey().Type())
+		}
+		signers = append(signers, signer)
+	}
+	if len(signers) == 0 {
 		_, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			return nil, fmt.Errorf("generating jump host key: %w", err)
 		}
-		signer, err = ssh.NewSignerFromKey(priv)
+		signer, err := ssh.NewSignerFromKey(priv)
 		if err != nil {
 			return nil, fmt.Errorf("creating jump host signer: %w", err)
 		}
+		signers = append(signers, signer)
 		if logger != nil {
 			logger.Printf("warning: --host-key not specified; generated ephemeral jump host key (%s)", ssh.FingerprintSHA256(signer.PublicKey()))
 		}
 	}
 
 	return &jumpHost{
-		signer:             signer,
+		signers:            signers,
 		authorizedKeysFile: authorizedKeysFile,
 		dialContext:        dialContext,
 		lookupIP:           net.DefaultResolver.LookupIPAddr,
@@ -253,8 +255,72 @@ func (j *jumpHost) getRules() []authRule {
 	return j.rules
 }
 
-func (j *jumpHost) publicKeyAuthorizedFormat() string {
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(j.signer.PublicKey())))
+func loadHostKey(file string) (ssh.Signer, error) {
+	hkBytes, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("reading host key file: %w", err)
+	}
+	signer, err := ssh.ParsePrivateKey(hkBytes)
+	if err != nil {
+		return nil, fmt.Errorf("parsing host key file %q: %w", file, err)
+	}
+	if signer.PublicKey().Type() == ssh.KeyAlgoDSA {
+		return nil, fmt.Errorf("host key file %q: DSA host keys are not supported", file)
+	}
+	if signer.PublicKey().Type() == ssh.KeyAlgoRSA {
+		if mas, ok := signer.(ssh.MultiAlgorithmSigner); ok {
+			signer, err = ssh.NewSignerWithAlgorithms(mas, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256})
+			if err != nil {
+				return nil, fmt.Errorf("restricting RSA host key algorithms: %w", err)
+			}
+		}
+	}
+	return signer, nil
+}
+
+// addHostKeys adds the first host key of each type to cfg. AddHostKey would
+// replace it with the next one of the same type.
+func (j *jumpHost) addHostKeys(cfg *ssh.ServerConfig) {
+	seen := make(map[string]bool)
+	for _, s := range j.signers {
+		if t := s.PublicKey().Type(); !seen[t] {
+			seen[t] = true
+			cfg.AddHostKey(s)
+		}
+	}
+}
+
+// announceHostKeys sends all the host keys to the client, which can then trust
+// the ones that it doesn't know, e.g. before they replace the current ones.
+func (j *jumpHost) announceHostKeys(sconn ssh.Conn) {
+	withWriteTimeout(sconn, func() {
+		_, _, _ = sconn.SendRequest(hostkeys.AnnounceRequest, false, hostkeys.Announcement(j.signers))
+	})
+}
+
+// proveHostKeys returns the reply to a client that wants the proof that the
+// server owns the host keys that it announced.
+func (j *jumpHost) proveHostKeys(sconn ssh.Conn, payload []byte) (bool, []byte) {
+	var algo string
+	if c, ok := sconn.(ssh.AlgorithmsConnMetadata); ok {
+		algo = c.Algorithms().HostKey
+	}
+	proof, err := hostkeys.Prove(rand.Reader, sconn.SessionID(), algo, j.signers, payload)
+	if err != nil {
+		j.logf("jump host rejected %s from %s: %v", hostkeys.ProveRequest, sconn.RemoteAddr(), err)
+		return false, nil
+	}
+	return true, proof
+}
+
+// publicKeysAuthorizedFormat returns the public keys of all the host keys, in
+// the authorized_keys format.
+func (j *jumpHost) publicKeysAuthorizedFormat() []string {
+	keys := make([]string, 0, len(j.signers))
+	for _, s := range j.signers {
+		keys = append(keys, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey()))))
+	}
+	return keys
 }
 
 // parseAuthorizedKeys parses an authorized_keys file and fails on the first
@@ -990,7 +1056,7 @@ func (j *jumpHost) serveConn(ctx context.Context, conn net.Conn) {
 		},
 		PublicKeyAuthAlgorithms: jumpPubKeyAuthAlgorithms,
 	}
-	sshCfg.AddHostKey(j.signer)
+	j.addHostKeys(sshCfg)
 
 	sconn, chans, reqs, err := ssh.NewServerConn(conn, sshCfg)
 	handshakeTimer.Stop()
@@ -1008,13 +1074,20 @@ func (j *jumpHost) serveConn(ctx context.Context, conn net.Conn) {
 	go func() {
 		defer wg.Done()
 		for req := range reqs {
-			if req.WantReply {
-				withWriteTimeout(sconn, func() {
-					_ = req.Reply(req.Type == "keepalive@openssh.com", nil)
-				})
+			if !req.WantReply {
+				continue
 			}
+			ok := req.Type == "keepalive@openssh.com"
+			var reply []byte
+			if req.Type == hostkeys.ProveRequest {
+				ok, reply = j.proveHostKeys(sconn.Conn, req.Payload)
+			}
+			withWriteTimeout(sconn, func() {
+				_ = req.Reply(ok, reply)
+			})
 		}
 	}()
+	j.announceHostKeys(sconn)
 
 	sem := make(chan struct{}, maxJumpChannelsPerConn)
 	for newChan := range chans {

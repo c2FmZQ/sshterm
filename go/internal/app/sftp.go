@@ -90,6 +90,7 @@ func (a *App) runSFTP(ctx context.Context, target, keyName, jumpHosts string) (e
 			err = e
 		}
 		cancel(nil)
+		a.waitHostKeys()
 	}()
 
 	c, err := a.sshClient(ctx, target, keyName, jumpHosts)
