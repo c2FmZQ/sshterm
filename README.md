@@ -491,7 +491,7 @@ The codebase is organized into the following main directories:
     *   `go/sshterm-server/`: A lightweight standalone HTTP/HTTPS and WebSocket proxy server (with a built-in SSH jump host) with the `docroot/` assets embedded.
 *   `docroot/`: The web root for the application. It contains the main `index.html`, the compiled `ssh.wasm` binary, and the necessary JavaScript and CSS assets. This is the directory you would serve to users.
 *   `xterm/`: Contains the `xterm.js` frontend component and its dependencies, which provides the terminal UI.
-*   `tests/`: Contains scripts and Docker configurations for running the end-to-end browser tests.
+*   `tests/`: Contains scripts and Docker configurations for running the end-to-end browser tests, and the OpenSSH interoperability tests.
 *   `build.sh`: The main build script that compiles the Go client into WASM, places assets into `docroot/`, and builds the `sshterm-server` binary.
 
 2.  **Run the tests:**
@@ -509,6 +509,11 @@ The codebase is organized into the following main directories:
         Then, open `http://<hostname>:8443/tests.html` in your browser.
 
     [Watch the video](https://www.youtube.com/watch?v=wwoTMb_pqw8)
+
+    *   **OpenSSH interoperability tests:** To test with the programs of a real OpenSSH release (`sshd`, `ssh`, `ssh-keygen`, `ssh-add`, and `sftp-server`), use this script. It needs a C compiler, `make`, and the OpenSSL headers. It downloads and builds OpenSSH in `cache/` the first time. Nothing is installed.
+        ```console
+        ./tests/run-openssh-interop-tests.sh
+        ```
 
 3.  **Update the screenshots:**
     The screenshots in this README, in `images/`, are taken in a headless browser with the current code. Docker is required.

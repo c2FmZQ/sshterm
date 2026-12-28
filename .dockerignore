@@ -1,5 +1,6 @@
 .git
 bin
+cache
 output
 xterm/node_modules
 sshterm-server
