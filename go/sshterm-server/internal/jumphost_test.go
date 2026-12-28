@@ -167,8 +167,8 @@ func TestJumpHostConfigAndValidation(t *testing.T) {
 	}
 
 	// 1. --host-key and --jump-addr without --authorized-keys fail.
-	if _, err := New(Options{HostKeyFile: "some-key"}); err == nil {
-		t.Error("expected error when HostKeyFile is set without AuthorizedKeysFile")
+	if _, err := New(Options{HostKeyFiles: []string{"some-key"}}); err == nil {
+		t.Error("expected error when HostKeyFiles is set without AuthorizedKeysFile")
 	}
 	if _, err := New(Options{JumpAddr: "127.0.0.1:0"}); err == nil {
 		t.Error("expected error when JumpAddr is set without AuthorizedKeysFile")
@@ -203,7 +203,7 @@ func TestJumpHostConfigAndValidation(t *testing.T) {
 
 	srv, err := New(Options{
 		AuthorizedKeysFile: akFile,
-		HostKeyFile:        hkFile,
+		HostKeyFiles:       []string{hkFile},
 		Endpoints:          []Endpoint{{Name: "direct-wss", Address: "10.0.0.1:22"}},
 		Logger:             log.New(io.Discard, "", 0),
 	})
@@ -400,7 +400,7 @@ cert-authority,principals="sre@example.com",permitopen="*.prod.internal:22" %s c
 			return nil, fmt.Errorf("unknown host %q", host)
 		}
 	}
-	jumpHostPub := srv.jumpHost.signer.PublicKey()
+	jumpHostPub := srv.jumpHost.signers[0].PublicKey()
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -681,7 +681,7 @@ permitopen="sandbox.dev.internal:22" %s restricted-key
 		t,
 		wsJumpURL,
 		"user",
-		srv.jumpHost.signer.PublicKey(),
+		srv.jumpHost.signers[0].PublicKey(),
 		ssh.PublicKeys(&switchingSigner{
 			pub:        &switchingPublicKey{probePub: privKeyPub, realPub: restrictedKeySigner.PublicKey()},
 			realSigner: restrictedKeySigner,
@@ -831,7 +831,7 @@ func TestJumpHostAuthorizedKeysReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	jumpHostPub := srv.jumpHost.signer.PublicKey()
+	jumpHostPub := srv.jumpHost.signers[0].PublicKey()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	wsJumpURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/_ws/" + DefaultJumpEndpointName
@@ -994,7 +994,7 @@ func TestJumpHostTrustedProxiesXForwardedFor(t *testing.T) {
 	tsUntrusted := httptest.NewServer(srvUntrusted.Handler())
 	defer tsUntrusted.Close()
 	wsUntrusted := "ws" + strings.TrimPrefix(tsUntrusted.URL, "http") + "/_ws/" + DefaultJumpEndpointName
-	pubUntrusted := srvUntrusted.jumpHost.signer.PublicKey()
+	pubUntrusted := srvUntrusted.jumpHost.signers[0].PublicKey()
 
 	if err := dialWithXFF(wsUntrusted, pubUntrusted, mintSourceCert("203.0.113.0/24"), "203.0.113.5"); err == nil {
 		t.Error("expected X-Forwarded-For to be ignored when TrustedProxies is not configured")
@@ -1015,7 +1015,7 @@ func TestJumpHostTrustedProxiesXForwardedFor(t *testing.T) {
 	tsTrusted := httptest.NewServer(srvTrusted.Handler())
 	defer tsTrusted.Close()
 	wsTrusted := "ws" + strings.TrimPrefix(tsTrusted.URL, "http") + "/_ws/" + DefaultJumpEndpointName
-	pubTrusted := srvTrusted.jumpHost.signer.PublicKey()
+	pubTrusted := srvTrusted.jumpHost.signers[0].PublicKey()
 
 	// Single XFF entry from trusted proxy: matches 203.0.113.0/24, does NOT match proxy's own 127.0.0.0/8.
 	if err := dialWithXFF(wsTrusted, pubTrusted, mintSourceCert("203.0.113.0/24"), "203.0.113.5"); err != nil {
@@ -1146,7 +1146,7 @@ func TestJumpHostWebAuthnSignature(t *testing.T) {
 	defer ts.Close()
 	wsJumpURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/_ws/" + DefaultJumpEndpointName
 
-	jumpClient, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signer.PublicKey(), ssh.PublicKeys(signer))
+	jumpClient, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signers[0].PublicKey(), ssh.PublicKeys(signer))
 	if err != nil {
 		t.Fatalf("dialJumpSSHClient(webauthn key): %v", err)
 	}
@@ -1223,7 +1223,7 @@ func TestJumpHostRoutingLogs(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	wsJumpURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/_ws/" + DefaultJumpEndpointName
-	jumpHostPub := srv.jumpHost.signer.PublicKey()
+	jumpHostPub := srv.jumpHost.signers[0].PublicKey()
 
 	// Failed handshake / auth.
 	if _, err := dialJumpSSHClient(t, wsJumpURL, "baduser", jumpHostPub, ssh.PublicKeys(unauthSigner)); err == nil {
@@ -1389,7 +1389,7 @@ cert-authority,principals="alice@example.com",permitopen="app.dev.internal:22" %
 		t.Fatal("TCP jump host did not start listening in time")
 	}
 
-	jumpHostPub := srv.jumpHost.signer.PublicKey()
+	jumpHostPub := srv.jumpHost.signers[0].PublicKey()
 	tcpJumpAddr := jumpAddr.String()
 	wsJumpURL := "ws://" + httpAddr.String() + "/_ws/" + DefaultJumpEndpointName
 
@@ -1733,7 +1733,7 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 		"peer in trusted list": {"127.0.0.1/32"},
 	} {
 		srvNoPP, addrNoPP, _ := startServer(trusted, nil, nil)
-		pubNoPP := srvNoPP.jumpHost.signer.PublicKey()
+		pubNoPP := srvNoPP.jumpHost.signers[0].PublicKey()
 
 		if c, err := dialWithRawHeader(addrNoPP, nil, pubNoPP, mintSourceCert("127.0.0.0/8")); err != nil {
 			t.Errorf("%s: direct SSH without JumpProxyProtocol failed: %v", name, err)
@@ -1758,7 +1758,7 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 	// rejected at accept time, with or without a PROXY header.
 	otherLogs, otherLogW := newLogBuf()
 	srvOtherPP, addrOtherPP, _ := startServer(nil, []string{"10.10.0.0/16"}, otherLogW)
-	pubOtherPP := srvOtherPP.jumpHost.signer.PublicKey()
+	pubOtherPP := srvOtherPP.jumpHost.signers[0].PublicKey()
 	if c, err := dialWithRawHeader(addrOtherPP, nil, pubOtherPP, mintSourceCert("")); err == nil {
 		c.Close()
 		t.Error("expected direct SSH from a non-JumpProxyProtocol peer to be rejected")
@@ -1778,7 +1778,7 @@ func TestJumpHostTCPProxyProtocol(t *testing.T) {
 	// validation.
 	trustedLogs, trustedLogW := newLogBuf()
 	srvTrusted, addrTrusted, _ := startServer(nil, []string{"127.0.0.1/32"}, trustedLogW)
-	pubTrusted := srvTrusted.jumpHost.signer.PublicKey()
+	pubTrusted := srvTrusted.jumpHost.signers[0].PublicKey()
 
 	// 3a. A connection without a PROXY header fails, even without a
 	// source-address restriction.
@@ -2027,7 +2027,7 @@ func TestJumpHostMLDSAAndCompositeKeys(t *testing.T) {
 		t.Run(hostTC.name, func(t *testing.T) {
 			srv, err := New(Options{
 				AuthorizedKeysFile: akFile,
-				HostKeyFile:        hostTC.hostKeyFile,
+				HostKeyFiles:       []string{hostTC.hostKeyFile},
 				DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 					var d net.Dialer
 					return d.DialContext(ctx, "tcp", targetAddr)
@@ -2037,7 +2037,7 @@ func TestJumpHostMLDSAAndCompositeKeys(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			if got := srv.jumpHost.signer.PublicKey().Type(); got != hostTC.wantType {
+			if got := srv.jumpHost.signers[0].PublicKey().Type(); got != hostTC.wantType {
 				t.Fatalf("host key type = %q, want %q", got, hostTC.wantType)
 			}
 
@@ -2047,7 +2047,7 @@ func TestJumpHostMLDSAAndCompositeKeys(t *testing.T) {
 
 			for _, k := range keys {
 				t.Run("pubkey/"+k.name, func(t *testing.T) {
-					jc, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signer.PublicKey(), ssh.PublicKeys(k.signer))
+					jc, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signers[0].PublicKey(), ssh.PublicKeys(k.signer))
 					if err != nil {
 						t.Fatalf("dialJumpSSHClient: %v", err)
 					}
@@ -2075,7 +2075,7 @@ func TestJumpHostMLDSAAndCompositeKeys(t *testing.T) {
 					if err != nil {
 						t.Fatalf("NewCertSigner: %v", err)
 					}
-					jc, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signer.PublicKey(), ssh.PublicKeys(certSigner))
+					jc, err := dialJumpSSHClient(t, wsJumpURL, "anyuser", srv.jumpHost.signers[0].PublicKey(), ssh.PublicKeys(certSigner))
 					if err != nil {
 						t.Fatalf("dialJumpSSHClient(cert): %v", err)
 					}

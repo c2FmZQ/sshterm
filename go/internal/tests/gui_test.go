@@ -405,7 +405,7 @@ func TestGUIPrompts(t *testing.T) {
 	if p := got[1]; p.Kind != terminal.PromptPassword || p.Question != "[test-server] Password" {
 		t.Errorf("password request = %+v", p)
 	}
-	if hosts := a.State().Hosts; len(hosts) != 1 || hosts[0].Name != "test-server" || !regexp.MustCompile(`^ssh-ed25519 AAAA\S+ test-server$`).MatchString(hosts[0].PublicKey) {
+	if hosts := a.State().Hosts; len(hosts) != 1 || hosts[0].Name != "test-server" || len(hosts[0].Keys) != 1 || !regexp.MustCompile(`^ssh-ed25519 AAAA\S+ test-server$`).MatchString(hosts[0].Keys[0].PublicKey) {
 		t.Errorf("Hosts = %+v", hosts)
 	}
 

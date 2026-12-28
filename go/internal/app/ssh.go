@@ -28,19 +28,21 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/urfave/cli/v2"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"github.com/c2FmZQ/sshterm/internal/hostkeys"
 	"github.com/c2FmZQ/sshterm/internal/termsafe"
 	"github.com/c2FmZQ/sshterm/internal/websocket"
 )
@@ -101,6 +103,7 @@ func (a *App) runSSH(ctx context.Context, target, keyName, command string, forwa
 			err = e
 		}
 		cancel(nil)
+		a.waitHostKeys()
 	}()
 
 	client, err := a.sshClient(ctx, target, keyName, jumpHosts)
@@ -349,6 +352,10 @@ func (a *App) sshSigners(ctx context.Context, keyName string) ([]ssh.Signer, err
 // the endpoint used for the connection, if any.
 func (a *App) sshClientFromConn(ctx context.Context, c net.Conn, username, hostname string, ep *endpoint, signers []ssh.Signer) (*ssh.Client, error) {
 	t := a.term
+	// trustedKey is the server's host key, if it is one of the known keys of
+	// the host, i.e. not when the user accepts it this time only, or when it
+	// is a certificate.
+	var trustedKey atomic.Pointer[ssh.PublicKey]
 	conn, chans, reqs, err := ssh.NewClientConn(c, hostname, &ssh.ClientConfig{
 		User: username,
 		Auth: []ssh.AuthMethod{
@@ -390,12 +397,20 @@ func (a *App) sshClientFromConn(ctx context.Context, c net.Conn, username, hostn
 				},
 			), 5),
 		},
+		HostKeyAlgorithms: a.hostKeyAlgorithms(hostname, ep),
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			trustedKey.Store(nil)
 			cert, ok := key.(*ssh.Certificate)
 			if ok {
 				return a.hostCertificateCallback(hostname, ep, cert)
 			}
-			return a.hostKeyCallback(hostname, key)
+			if err := a.hostKeyCallback(hostname, key); err != nil {
+				return err
+			}
+			if a.isKnownHostKey(hostname, key) {
+				trustedKey.Store(&key)
+			}
+			return nil
 		},
 		BannerCallback: func(message string) error {
 			t.Printf("%s\n", termsafe.Banner(message))
@@ -409,7 +424,124 @@ func (a *App) sshClientFromConn(ctx context.Context, c net.Conn, username, hostn
 		return nil, err
 	}
 
-	return ssh.NewClient(conn, chans, reqs), nil
+	return ssh.NewClient(conn, chans, a.interceptHostKeys(ctx, conn, hostname, &trustedKey, reqs)), nil
+}
+
+// interceptHostKeys returns the requests of in, except the announcements of the
+// server's host keys, which are used to update the known host keys.
+func (a *App) interceptHostKeys(ctx context.Context, conn ssh.Conn, hostname string, trustedKey *atomic.Pointer[ssh.PublicKey], in <-chan *ssh.Request) <-chan *ssh.Request {
+	out := make(chan *ssh.Request)
+	go func() {
+		defer close(out)
+		done := false
+		for req := range in {
+			if req.Type != hostkeys.AnnounceRequest {
+				out <- req
+				continue
+			}
+			if req.WantReply {
+				req.Reply(false, nil)
+			}
+			key := trustedKey.Load()
+			if done || key == nil {
+				continue
+			}
+			done = true
+			// The requests must be read while this waits for a reply.
+			go a.updateHostKeys(ctx, conn, hostname, *key, req.Payload)
+		}
+	}()
+	return out
+}
+
+// updateHostKeys updates the known keys of hostname with the ones that the
+// server announced. current is the key that it used for the connection.
+func (a *App) updateHostKeys(ctx context.Context, conn ssh.Conn, hostname string, current ssh.PublicKey, payload []byte) {
+	// The config has the keys of its hosts, see addPresetConfig.
+	for _, h := range a.cfg.Hosts {
+		if h.Name == hostname {
+			return
+		}
+	}
+	a.hostKeysMu.Lock()
+	known := a.data.Hosts[hostname].publicKeys()
+	a.hostKeysMu.Unlock()
+	keys, err := hostkeys.Update(conn, payload, current, known)
+	if err != nil {
+		// The connection is good without the other keys.
+		if ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "host keys of %q: %v\n", hostname, err)
+		}
+		return
+	}
+	added, removed, err := a.learnHostKeys(ctx, hostname, current, keys)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "host keys of %q: %v\n", hostname, err)
+		return
+	}
+	if added+removed > 0 {
+		a.term.ShowMessage("Host keys of %s updated: %d added, %d removed", hostname, added, removed)
+	}
+}
+
+// learnHostKeys saves keys as the known keys of hostname, and returns how many
+// were added and removed. The data belongs to the command that made the
+// connection, whose context is ctx: nothing changes after it is done, see
+// waitHostKeys.
+func (a *App) learnHostKeys(ctx context.Context, hostname string, current ssh.PublicKey, keys []ssh.PublicKey) (added, removed int, err error) {
+	a.hostKeysMu.Lock()
+	defer a.hostKeysMu.Unlock()
+	if ctx.Err() != nil {
+		return 0, 0, nil
+	}
+	// Another tab changed the data. The server will announce its keys again
+	// the next time.
+	if a.db != nil && a.checkRefresh() != nil {
+		return 0, 0, nil
+	}
+	h := a.data.Hosts[hostname]
+	if !h.hasKey(current.Marshal()) {
+		return 0, 0, nil
+	}
+	if added, removed = h.updateKeys(keys); added+removed == 0 {
+		return 0, 0, nil
+	}
+	return added, removed, a.saveHosts(true)
+}
+
+// waitHostKeys waits until the connections of a command don't change the known
+// host keys anymore. The command's context must be canceled.
+func (a *App) waitHostKeys() {
+	a.hostKeysMu.Lock()
+	defer a.hostKeysMu.Unlock()
+}
+
+// isKnownHostKey returns whether key is one of the known keys of hostname.
+func (a *App) isKnownHostKey(hostname string, key ssh.PublicKey) bool {
+	a.hostKeysMu.Lock()
+	defer a.hostKeysMu.Unlock()
+	return a.data.Hosts[hostname].hasKey(key.Marshal())
+}
+
+// hostKeyAlgorithms returns the host key algorithms to connect to hostname, in
+// order of preference, so that the server uses a key that is already trusted,
+// if it can. ep is the endpoint used for the connection, if any.
+func (a *App) hostKeyAlgorithms(hostname string, ep *endpoint) []string {
+	a.hostKeysMu.Lock()
+	known := a.data.Hosts[hostname].publicKeys()
+	a.hostKeysMu.Unlock()
+	certHostname := hostname
+	if ep != nil {
+		certHostname = ep.certHostname()
+	}
+	hasAuthority := false
+	for _, ca := range a.data.Authorities {
+		if matchHostnames(ca.Hostnames, certHostname) {
+			hasAuthority = true
+			break
+		}
+	}
+	return hostkeys.Algorithms(known, hasAuthority)
 }
 
 func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.Certificate) error {
@@ -522,18 +654,20 @@ func (a *App) hostCertificateCallback(hostname string, ep *endpoint, cert *ssh.C
 }
 
 func (a *App) hostKeyCallback(hostname string, key ssh.PublicKey) error {
-	hk := key.Marshal()
+	if a.isKnownHostKey(hostname, key) {
+		a.term.Printf("Host key for %s is trusted.\n", hostname)
+		return nil
+	}
+	a.hostKeysMu.Lock()
+	hasKeys := len(a.data.Hosts[hostname].keys()) > 0
+	old := a.data.Hosts[hostname].fingerprints()
+	a.hostKeysMu.Unlock()
 	var err error
-	if host, exists := a.data.Hosts[hostname]; exists && host.Key != nil {
-		if subtle.ConstantTimeCompare(host.Key, hk) == 1 {
-			a.term.Printf("Host key for %s is trusted.\n", hostname)
-			return nil
+	if hasKeys {
+		if len(old) == 0 {
+			return fmt.Errorf("the saved host key for %s is invalid", hostname)
 		}
-		var old ssh.PublicKey
-		if old, err = ssh.ParsePublicKey(host.Key); err != nil {
-			return err
-		}
-		err = fmt.Errorf("host key for %s changed, was %s, now is %s", hostname, ssh.FingerprintSHA256(old), ssh.FingerprintSHA256(key))
+		err = fmt.Errorf("host key for %s changed, was %s, now is %s", hostname, strings.Join(old, " or "), ssh.FingerprintSHA256(key))
 	}
 	t := a.term
 	var msg strings.Builder
@@ -550,12 +684,21 @@ func (a *App) hostKeyCallback(hostname string, key ssh.PublicKey) error {
 	case 1:
 		return nil
 	case 2:
-		h, ok := a.data.Hosts[hostname]
-		if !ok {
-			h = &host{Name: hostname}
-			a.data.Hosts[hostname] = h
+		a.hostKeysMu.Lock()
+		defer a.hostKeysMu.Unlock()
+		// Another tab may have changed the data while the user was choosing,
+		// e.g. when it learned the keys of a server.
+		if err := a.refreshDB(); err != nil {
+			return err
 		}
-		h.Key = hk
+		if a.data.Hosts[hostname].hasKey(key.Marshal()) {
+			return nil
+		}
+		// The new key replaces the other ones. If the server still has one of
+		// them, it is learned again, see updateHostKeys.
+		h := &host{Name: hostname}
+		h.addKey(key.Marshal())
+		a.data.Hosts[hostname] = h
 		return a.saveHosts(true)
 	default:
 		return errors.New("host key rejected by user")

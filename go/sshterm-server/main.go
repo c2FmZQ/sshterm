@@ -80,6 +80,21 @@ func (f *stringListFlag) Set(value string) error {
 	return nil
 }
 
+// hostKeyFlags is a repeatable flag. Its values are paths, which may have
+// commas. An empty value is the same as no flag.
+type hostKeyFlags []string
+
+func (f *hostKeyFlags) String() string {
+	return strings.Join(*f, ",")
+}
+
+func (f *hostKeyFlags) Set(value string) error {
+	if value != "" {
+		*f = append(*f, value)
+	}
+	return nil
+}
+
 func main() {
 	var (
 		addr           = flag.String("addr", "127.0.0.1:8080", "The TCP address to listen on.")
@@ -87,15 +102,16 @@ func main() {
 		tlsCert        = flag.String("tls-cert", "", "Path to a TLS certificate file (requires --tls-key).")
 		tlsKey         = flag.String("tls-key", "", "Path to a TLS private key file (requires --tls-cert).")
 		authorizedKeys = flag.String("authorized-keys", "", "Path to an authorized_keys file to enable the built-in jump host.")
-		hostKey        = flag.String("host-key", "", "Optional path to a private key file for the built-in jump host (generated dynamically if unset).")
 		jumpAddr       = flag.String("jump-addr", "", "Optional TCP address to also expose the built-in jump host directly over TCP (requires --authorized-keys).")
 		versionFlag    = flag.Bool("v", false, "Show the version.")
 		endpoints      endpointFlags
+		hostKeys       hostKeyFlags
 		trustedProxies stringListFlag
 		jumpProxyProto stringListFlag
 	)
 	flag.Var(&endpoints, "ep", "SSH endpoint in the form name=host[:port] (repeatable).")
 	flag.Var(&endpoints, "endpoint", "Alias for -ep.")
+	flag.Var(&hostKeys, "host-key", "Optional path to a private key file for the built-in jump host (repeatable, generated dynamically if unset). The first key of each type is used, and all of them are announced to the clients.")
 	flag.Var(&trustedProxies, "trusted-proxies", "Comma-separated list of trusted proxy IPs or CIDRs for X-Forwarded-For (repeatable).")
 	flag.Var(&jumpProxyProto, "jump-proxy-protocol", "Comma-separated list of proxy IPs or CIDRs in front of --jump-addr. When set, all --jump-addr connections must come from them and use the PROXY protocol (repeatable).")
 	flag.Parse()
@@ -112,7 +128,7 @@ func main() {
 		TLSCertFile:        *tlsCert,
 		TLSKeyFile:         *tlsKey,
 		AuthorizedKeysFile: *authorizedKeys,
-		HostKeyFile:        *hostKey,
+		HostKeyFiles:       hostKeys,
 		JumpAddr:           *jumpAddr,
 		JumpProxyProtocol:  jumpProxyProto,
 		TrustedProxies:     trustedProxies,

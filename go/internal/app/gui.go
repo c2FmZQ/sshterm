@@ -134,10 +134,14 @@ type GUIEndpoint struct {
 }
 
 type GUIHost struct {
-	Name        string `json:"name"`
-	Type        string `json:"type,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	PublicKey   string `json:"publicKey,omitempty"`
+	Name string       `json:"name"`
+	Keys []GUIHostKey `json:"keys"`
+}
+
+type GUIHostKey struct {
+	Type        string `json:"type"`
+	Fingerprint string `json:"fingerprint"`
+	PublicKey   string `json:"publicKey"`
 }
 
 type GUIAuthority struct {
@@ -669,11 +673,13 @@ func (a *App) dataState() GUIState {
 		})
 	}
 	for _, h := range a.data.Hosts {
-		gh := GUIHost{Name: h.Name}
-		if pub, err := ssh.ParsePublicKey(h.Key); err == nil {
-			gh.Type = pub.Type()
-			gh.Fingerprint = ssh.FingerprintSHA256(pub)
-			gh.PublicKey = authorizedKey(pub, h.Name)
+		gh := GUIHost{Name: h.Name, Keys: []GUIHostKey{}}
+		for _, pub := range h.publicKeys() {
+			gh.Keys = append(gh.Keys, GUIHostKey{
+				Type:        pub.Type(),
+				Fingerprint: ssh.FingerprintSHA256(pub),
+				PublicKey:   authorizedKey(pub, h.Name),
+			})
 		}
 		state.Hosts = append(state.Hosts, gh)
 	}

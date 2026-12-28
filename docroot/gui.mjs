@@ -2513,12 +2513,15 @@ export class GuiPanel {
       this.hostsList.appendChild(this.emptyItem('No known hosts'));
     }
     for (const host of state.hosts) {
-      this.hostsList.appendChild(this.item(host.name, [host.fingerprint && `${host.type} ${host.fingerprint}`], [], [
+      const several = host.keys.length > 1;
+      const hostKeys = `the host ${several ? 'keys' : 'key'} of ${host.name}`;
+      this.hostsList.appendChild(this.item(host.name, host.keys.map(k => `${k.type} ${k.fingerprint}`), [], [
         ['Connect…', () => this.prefillConnect(host.name)],
-        host.publicKey && ['Copy public key', () => this.copy(host.publicKey, `the host key of ${host.name}`)],
+        host.keys.length && [several ? 'Copy public keys' : 'Copy public key',
+          () => this.copy(host.keys.map(k => k.publicKey).join('\n'), hostKeys)],
         ['Delete', async () => {
           const screen = this.screen;
-          if (await confirmDialog('Delete known host', `Delete the host key of ${host.name}?`, 'Delete', this.theme)) {
+          if (await confirmDialog('Delete known host', `Delete ${hostKeys}?`, 'Delete', this.theme)) {
             this.run(args(['hosts', 'delete'], host.name), screen);
           }
         }],
