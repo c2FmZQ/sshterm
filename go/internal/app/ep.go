@@ -31,7 +31,6 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v2"
-	"golang.org/x/crypto/ssh"
 )
 
 // isValidEndpointName reports whether name can be used both as an ssh target
@@ -90,17 +89,19 @@ func (a *App) epCommand() *cli.App {
 					a.term.Printf("%*s %*s %*s %s\n", -szName, "Name", -szURL, "URL", -szHostname, "Hostname", "Host key fingerprint")
 					for _, n := range names {
 						ep := a.data.Endpoints[n]
-						fp := "n/a"
-						if host, exists := a.data.Hosts[n]; exists && host.Key != nil {
-							if key, err := ssh.ParsePublicKey(host.Key); err == nil {
-								fp = ssh.FingerprintSHA256(key)
-							}
+						fps := a.data.Hosts[n].fingerprints()
+						if len(fps) == 0 {
+							fps = []string{"n/a"}
 						}
 						hostname := ep.Hostname
 						if hostname == "" {
 							hostname = "-"
 						}
-						a.term.Printf("%*s %*s %*s %s\n", -szName, ep.Name, -szURL, ep.URL, -szHostname, hostname, fp)
+						a.term.Printf("%*s %*s %*s %s\n", -szName, ep.Name, -szURL, ep.URL, -szHostname, hostname, fps[0])
+						// The other keys are under the first one.
+						for _, fp := range fps[1:] {
+							a.term.Printf("%*s %*s %*s %s\n", -szName, "", -szURL, "", -szHostname, "", fp)
+						}
 					}
 					return nil
 				},

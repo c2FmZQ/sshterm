@@ -59,6 +59,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/terminal"
+
+	"github.com/c2FmZQ/sshterm/internal/hostkeys"
 )
 
 var (
@@ -101,6 +103,29 @@ func TestSSHTerm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SSH Server: %v", err)
 	}
+
+	// A server with several host keys.
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	edSigner, err := ssh.NewSignerFromKey(edKey)
+	if err != nil {
+		t.Fatalf("ssh.NewSignerFromKey: %v", err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey: %v", err)
+	}
+	ecSigner, err := ssh.NewSignerFromKey(ecKey)
+	if err != nil {
+		t.Fatalf("ssh.NewSignerFromKey: %v", err)
+	}
+	sshServerMultiKeys := sshServerWithPassword.withHostKeys(edSigner, ecSigner)
+	// The same server, after its ed25519 key is retired.
+	sshServerRotatedKeys := sshServerWithPassword.withHostKeys(ecSigner)
+	// The same server, with a host certificate.
+	sshServerCertAndKeys := sshServerWithPassword.withHostKeys(sshServerWithCert.signer, edSigner, ecSigner)
 
 	checkSSO := func(w http.ResponseWriter, req *http.Request) bool {
 		c, err := req.Cookie("sso_expired")
@@ -162,7 +187,23 @@ func TestSSHTerm(t *testing.T) {
 			sshServerWithPassword.handle(&netConn{conn: conn})
 			return
 		}
+		switch req.Form.Get("multikeys") {
+		case "true":
+			sshServerMultiKeys.handle(&netConn{conn: conn})
+			return
+		case "rotated":
+			sshServerRotatedKeys.handle(&netConn{conn: conn})
+			return
+		case "cert":
+			sshServerCertAndKeys.handle(&netConn{conn: conn})
+			return
+		}
 		sshServer.handle(&netConn{conn: conn})
+	})
+	mux.HandleFunc("/hostkeys", func(w http.ResponseWriter, req *http.Request) {
+		for _, k := range sshServerMultiKeys.hostKeys {
+			w.Write(ssh.MarshalAuthorizedKey(k.PublicKey()))
+		}
 	})
 	mux.HandleFunc("/reset", func(w http.ResponseWriter, req *http.Request) {
 		reset()
@@ -315,7 +356,7 @@ func TestSSHTerm(t *testing.T) {
 	}
 
 	t.Run("WASM App Tests", func(t *testing.T) {
-		ctx, cancel = context.WithTimeout(t.Context(), 5*time.Minute)
+		ctx, cancel = context.WithTimeout(t.Context(), 10*time.Minute)
 		defer cancel()
 		ctx, cancel = remote.NewAllocator(ctx, *withChromeDP)
 		defer cancel()
@@ -542,6 +583,27 @@ type sshServer struct {
 	authority ssh.Signer
 	signer    ssh.Signer
 	pubKey    ssh.PublicKey
+	// hostKeys are the host keys that the server announces, if any.
+	hostKeys []ssh.Signer
+}
+
+// withHostKeys returns a server like s that has, and announces, these host keys.
+func (s *sshServer) withHostKeys(keys ...ssh.Signer) *sshServer {
+	config := &ssh.ServerConfig{
+		PublicKeyCallback:           s.config.PublicKeyCallback,
+		PasswordCallback:            s.config.PasswordCallback,
+		KeyboardInteractiveCallback: s.config.KeyboardInteractiveCallback,
+	}
+	for _, k := range keys {
+		config.AddHostKey(k)
+	}
+	return &sshServer{
+		t:              s.t,
+		authorizedKeys: make(map[string]bool),
+		dir:            s.dir,
+		config:         config,
+		hostKeys:       keys,
+	}
 }
 
 func newSSHServer(t *testing.T, dir string, hostCert, passwordAuth bool) (*sshServer, error) {
@@ -652,9 +714,22 @@ func (s *sshServer) handle(nConn net.Conn) error {
 
 	wg.Add(1)
 	go func() {
-		ssh.DiscardRequests(reqs)
-		wg.Done()
+		defer wg.Done()
+		for req := range reqs {
+			if req.Type != hostkeys.ProveRequest {
+				req.Reply(false, nil)
+				continue
+			}
+			proof, err := hostkeys.Prove(rand.Reader, sconn.SessionID(), "", s.hostKeys, req.Payload)
+			if err != nil {
+				s.t.Logf("hostkeys.Prove: %v", err)
+			}
+			req.Reply(err == nil, proof)
+		}
 	}()
+	if len(s.hostKeys) > 0 {
+		sconn.SendRequest(hostkeys.AnnounceRequest, false, hostkeys.Announcement(s.hostKeys))
+	}
 
 	for newChannel := range chans {
 		s.t.Logf("newChannel type: %s", newChannel.ChannelType())

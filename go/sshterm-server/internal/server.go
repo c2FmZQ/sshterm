@@ -167,8 +167,11 @@ type Options struct {
 	TLSCertFile        string
 	TLSKeyFile         string
 	AuthorizedKeysFile string
-	HostKeyFile        string
-	JumpAddr           string
+	// HostKeyFiles are the host keys of the jump host, in order of preference.
+	// A connection uses the first one of each type, and all of them are
+	// announced to the clients.
+	HostKeyFiles []string
+	JumpAddr     string
 	// JumpProxyProtocol lists the IP addresses or CIDRs of the proxies in
 	// front of JumpAddr. When set, every TCP jump host connection must come
 	// from one of them and start with a PROXY protocol (v1/v2) header; all
@@ -210,7 +213,7 @@ func New(opts Options) (*Server, error) {
 	if (opts.TLSCertFile == "") != (opts.TLSKeyFile == "") {
 		return nil, errors.New("--tls-cert and --tls-key must be specified together")
 	}
-	if opts.HostKeyFile != "" && opts.AuthorizedKeysFile == "" {
+	if len(opts.HostKeyFiles) > 0 && opts.AuthorizedKeysFile == "" {
 		return nil, errors.New("--host-key requires --authorized-keys")
 	}
 	if opts.JumpAddr != "" && opts.AuthorizedKeysFile == "" {
@@ -263,7 +266,7 @@ func New(opts Options) (*Server, error) {
 
 	var jh *jumpHost
 	if opts.AuthorizedKeysFile != "" {
-		jh, err = newJumpHost(opts.AuthorizedKeysFile, opts.HostKeyFile, opts.DialContext, logger)
+		jh, err = newJumpHost(opts.AuthorizedKeysFile, opts.HostKeyFiles, opts.DialContext, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -469,33 +472,23 @@ func (s *Server) renderConfigJSON(jumpName string) ([]byte, error) {
 			Name: jumpName,
 			URL:  "./_ws/" + DefaultJumpEndpointName,
 		})
-		pubKey := s.jumpHost.publicKeyAuthorizedFormat()
-		outHosts := make([]struct {
+		// A host with several keys has several entries.
+		cfg.Hosts = slices.Clone(s.baseCfg.Hosts)
+		cfg.Hosts = slices.DeleteFunc(cfg.Hosts, func(h struct {
 			Name string `json:"name"`
 			Key  string `json:"key,omitempty"`
-		}, 0, len(s.baseCfg.Hosts)+1)
-		updatedHost := false
-		for _, h := range s.baseCfg.Hosts {
-			if h.Name == jumpName {
-				if !updatedHost {
-					h.Key = pubKey
-					outHosts = append(outHosts, h)
-					updatedHost = true
-				}
-				continue
-			}
-			outHosts = append(outHosts, h)
-		}
-		if !updatedHost {
-			outHosts = append(outHosts, struct {
+		}) bool {
+			return h.Name == jumpName
+		})
+		for _, key := range s.jumpHost.publicKeysAuthorizedFormat() {
+			cfg.Hosts = append(cfg.Hosts, struct {
 				Name string `json:"name"`
 				Key  string `json:"key,omitempty"`
 			}{
 				Name: jumpName,
-				Key:  pubKey,
+				Key:  key,
 			})
 		}
-		cfg.Hosts = outHosts
 		if cfg.JumpHosts == "" {
 			cfg.JumpHosts = jumpName
 		}

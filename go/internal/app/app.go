@@ -204,6 +204,9 @@ type App struct {
 	// cmdMu is held while a command runs, and while dataState reads the
 	// data.
 	cmdMu sync.Mutex
+	// hostKeysMu is held while a connection uses or changes the known host
+	// keys: they may also be updated during a session, see learnHostKeys.
+	hostKeysMu sync.Mutex
 	// dataStateMu protects dataStateCache, the state that dataState last
 	// read.
 	dataStateMu    sync.Mutex
@@ -258,11 +261,6 @@ func (ep *endpoint) certHostname() string {
 	return ep.Name
 }
 
-type host struct {
-	Name string `json:"name"`
-	Key  []byte `json:"key,omitempty"`
-}
-
 func (a *App) initPresetConfig() error {
 	if a.presetDone {
 		return nil
@@ -299,11 +297,23 @@ func (a *App) addPresetConfig() error {
 		// as direct targets.
 		a.setEndpoint(ep.Name, ep.URL, hostname)
 	}
-	for i, host := range a.cfg.Hosts {
-		if err := a.addHost(host.Name, host.Key); err != nil {
+	// The keys of a host in the config replace the saved ones. A host with
+	// several keys has several entries.
+	presetHosts := make(map[string]bool)
+	for i, h := range a.cfg.Hosts {
+		key, err := parseHostKey(h.Key)
+		if err != nil {
 			// Report the bad entry, but keep processing the rest of
 			// the preset config.
 			a.term.Errorf("hosts[%d]: %v", i, err)
+			continue
+		}
+		if !presetHosts[h.Name] {
+			presetHosts[h.Name] = true
+			a.data.Hosts[h.Name] = &host{Name: h.Name}
+		}
+		if key != nil {
+			a.data.Hosts[h.Name].addKey(key)
 		}
 	}
 	for i, k := range a.cfg.GenerateKeys {
@@ -444,7 +454,7 @@ func (a *App) refreshDB() error {
 		}
 		a.data.Hosts[k] = &host{
 			Name: k,
-			Key:  v.HostKey,
+			Keys: [][]byte{v.HostKey},
 		}
 		v.HostKey = nil
 	}

@@ -226,3 +226,5 @@ permitopen="web-*.staging.corp.example.com:22" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5A
   --authorized-keys /etc/sshterm/authorized_keys \
   --host-key /etc/sshterm/jump_host_ed25519_key
 ```
+
+`--host-key` can be repeated, e.g. to add a post-quantum host key.

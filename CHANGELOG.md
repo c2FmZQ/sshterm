@@ -6,10 +6,28 @@
 
 * `ecdsa-sk` keys can use ECDSA P-384 (`sk-ecdsa-sha2-nistp384@openssh.com`) with `keys generate -t ecdsa-sk -b 384`, or `"bits": 384` in the `generateKeys` of `config.json`. The default is still P-256, which more authenticators support. `keys discover` recovers both P-256 and P-384 resident keys.
 * `sshterm-server`: the jump host accepts `sk-ecdsa-sha2-nistp384@openssh.com` keys and certificates, and the browser's WebAuthn signatures of `ecdsa-sk` keys (`webauthn-sk-ecdsa-sha2-nistp256@openssh.com` and `webauthn-sk-ecdsa-sha2-nistp384@openssh.com`).
+* Handle the servers that have several host keys:
+  * All the keys of a known host are saved, and shown by `hosts list`, `ep list`, and the command panel. In `config.json`, a host with several keys has several entries in `hosts` with the same name. Only the last one was used.
+  * The other keys of a server that is already trusted are learned when it announces them, with OpenSSH's `hostkeys-00@openssh.com` extension, and proves that it owns them. The keys that it doesn't have anymore are forgotten. The hosts of `config.json` don't change.
+* `sshterm-server`: `--host-key` can be repeated. The keys are all in `/config.json`, and are announced to the clients, e.g. OpenSSH's `UpdateHostKeys`, so that a key can be replaced without a warning.
+
+### :wrench: Bug fixes
+
+* Ask the server for a host key that is already known. When a server had several keys, e.g. a new ECDSA key in addition to the known Ed25519 one, SSH Term could report that its host key changed, or ask to trust a certificate from an unknown authority, although the server still had the known key.
 
 ### :wrench: Misc
 
 * Add interoperability tests with OpenSSH 10.7 (`tests/run-openssh-interop-tests.sh`), which also run in the GitHub workflows.
+* Update go dependencies:
+  * upgraded github.com/c2FmZQ/websocket v0.1.0 => v0.3.0
+  * upgraded golang.org/x/crypto v0.60.0 => v0.62.0
+  * upgraded golang.org/x/image v0.48.0 => v0.49.0
+  * upgraded golang.org/x/net v0.63.0 => v0.65.0
+  * upgraded golang.org/x/sys v0.50.0 => v0.51.0
+  * upgraded golang.org/x/term v0.48.0 => v0.49.0
+  * upgraded golang.org/x/text v0.44.0 => v0.45.0
+  * upgraded github.com/chromedp/cdproto v0.161.3 => v0.162.7
+  * upgraded github.com/chromedp/chromedp v0.24.6 => v0.25.0
 
 ## v0.15.0
 

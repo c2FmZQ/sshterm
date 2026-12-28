@@ -713,7 +713,7 @@ func startOpenSSHJumpHost(t *testing.T, authorizedKeys string, hostKey opensshKe
 		Addr:               "127.0.0.1:0",
 		JumpAddr:           "127.0.0.1:0",
 		AuthorizedKeysFile: writeTestFile(t, "authorized_keys", authorizedKeys+"\n"),
-		HostKeyFile:        hostKey.file,
+		HostKeyFiles:       []string{hostKey.file},
 		Logger:             log.New(io.Discard, "", 0),
 	})
 	if err != nil {

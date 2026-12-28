@@ -163,7 +163,7 @@ Available flags:
 *   `--addr <ip:port>`: The TCP address to listen on (default `127.0.0.1:8080`).
 *   `--ep <name=host[:port]>` (or `--endpoint`, repeatable): Defines a WebSocket endpoint at `/_ws/<name>` forwarding to `host:port` (defaults to port `22` if omitted) and adds it to `/config.json`.
 *   `--authorized-keys <file>`: Optional path to an OpenSSH `authorized_keys` file to enable the built-in SSH jump host (`<hostname>-wss`). Each entry must include at least one `permitopen="host[:port]"` option (matched against the requested destination; supports hostname wildcards, IP addresses, and CIDR blocks; port defaults to `22` or `*` for any port) and `cert-authority` lines must specify `principals="pattern,..."`. Note: certificate `source-address` critical options are checked against the direct TCP peer of `sshterm-server` (or the client IP from `X-Forwarded-For` when `--trusted-proxies` is configured, or from the PROXY protocol header when `--jump-proxy-protocol` is configured), and user certificates must include the `permit-port-forwarding` extension. See [AUTHORIZED_KEYS.md](AUTHORIZED_KEYS.md) for detailed examples.
-*   `--host-key <file>`: Optional path to an SSH private key file for the built-in jump host (recommended for persistent deployments; if omitted, an ephemeral `ed25519` key is generated at startup).
+*   `--host-key <file>` (repeatable): Optional path to an SSH private key file for the built-in jump host (recommended for persistent deployments; if omitted, an ephemeral `ed25519` key is generated at startup). With several keys, a connection uses the first one of each type that the client supports. All the keys are in `/config.json`, and they are announced to all the clients: OpenSSH (with `--jump-addr`) adds them to its `known_hosts` file, unless `UpdateHostKeys` is off, when it connects with a key that is already there. To replace a key, add the new one after it, wait until the clients have connected, and then remove the old one.
 *   `--jump-addr <ip:port>`: Optional TCP address to also expose the built-in SSH jump host directly over TCP in addition to the WebSocket endpoint (requires `--authorized-keys`), allowing standard SSH clients (e.g., `ssh -J`) to use it. `--trusted-proxies` does not apply to this listener.
 *   `--jump-proxy-protocol <ip|cidr[,...]>` (repeatable): Optional comma-separated list of the proxy IP addresses or CIDR ranges in front of `--jump-addr` (requires `--jump-addr`). When set, every `--jump-addr` connection must come from one of these addresses and start with a HAProxy PROXY protocol (v1/v2) header, whose source address is used for logging and certificate `source-address` verification. Connections from other addresses are rejected, and connections without a valid header fail. A `LOCAL` or `UNKNOWN` header is accepted, but the client IP is then unknown and certificates with a `source-address` restriction are rejected. When not set, PROXY protocol headers are never honored.
 *   `--trusted-proxies <ip|cidr[,...]>` (repeatable): Optional comma-separated list of trusted reverse proxy IP addresses or CIDR ranges (e.g., `192.168.0.12/32`). When a connection arrives from a trusted proxy, the client IP is extracted from the `X-Forwarded-For` header for logging and certificate `source-address` verification. This only applies to HTTP/WebSocket connections; see `--jump-proxy-protocol` for `--jump-addr`. If a trusted proxy does not send `X-Forwarded-For`, or sends a malformed one, the client IP is treated as unknown and certificates with a `source-address` restriction are rejected; the proxy's own address is never used instead.
@@ -231,7 +231,7 @@ Here is an example with explanations of the fields:
     *   `name`: A friendly name for the endpoint.
     *   `url`: The WebSocket URL (e.g., `wss://ssh.example.com/proxy` or a relative path `./proxy`).
     *   `hostname`: The server's hostname, used to validate host certificates. Defaults to `name`.
-*   `hosts`: Pre-defines known host keys to avoid interactive prompts.
+*   `hosts`: Pre-defines known host keys to avoid interactive prompts. A host that has several keys has an entry for each one, with the same `name`. The keys in `config.json` replace the saved ones each time the app starts, and aren't updated by the server, see [Known Hosts Management](#known-hosts-management-hosts).
     *   `name`: The hostname of the server.
     *   `key`: The public key of the host.
 *   `generateKeys`: Can be used to generate new SSH keys on first use. Keys that already exist with the same names are kept.
@@ -410,8 +410,12 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 
 #### Known Hosts Management (`hosts`)
 
-*   `hosts list` - Lists all known hosts.
-*   `hosts delete <name>` - Deletes a known host.
+*   `hosts list` - Lists all known hosts, and their keys.
+*   `hosts delete <name>` - Deletes a known host, and all its keys.
+
+A server can have several host keys, of different types. After you choose to trust one, SSH Term learns the others when it connects, if the server announces them like OpenSSH does (`hostkeys-00@openssh.com`) and proves that it owns them, and forgets the ones that the server doesn't have anymore. A message at the bottom of the terminal says when the keys change. This lets a server replace its keys, e.g. with post-quantum ones, without a warning. SSH Term doesn't learn keys when you trust the host key only once, when the server uses a certificate, or when the host is in `config.json`.
+
+SSH Term asks for the types of the known keys first, starting with the strongest one, and warns that the host key changed when the server uses a key that isn't known. This can also happen when the server replaced only one of its keys, unless SSH Term had already learned the new one. If you choose to trust the new key, it replaces all the others.
 
 #### Certificate Authority Management (`ca`)
 
