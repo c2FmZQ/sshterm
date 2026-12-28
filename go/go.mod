@@ -6,15 +6,15 @@ godebug multipathtcp=0
 
 require (
 	github.com/c2FmZQ/webauthn v0.1.0
-	github.com/c2FmZQ/websocket v0.1.0
-	github.com/chromedp/cdproto v0.161.3
-	github.com/chromedp/chromedp v0.24.6
+	github.com/c2FmZQ/websocket v0.3.0
+	github.com/chromedp/cdproto v0.162.7
+	github.com/chromedp/chromedp v0.25.0
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pkg/sftp v1.13.13
 	github.com/urfave/cli/v2 v2.27.7
-	golang.org/x/crypto v0.60.0
-	golang.org/x/image v0.48.0
-	golang.org/x/term v0.48.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/image v0.49.0
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -25,6 +25,7 @@ require (
 	github.com/russross/blackfriday/v2 v2.1.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/xrash/smetrics v0.0.0-20261013231157-39c47d93efba // indirect
-	golang.org/x/net v0.63.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )

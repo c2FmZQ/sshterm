@@ -13,6 +13,19 @@
 
 * Ask the server for a host key that is already known. When a server had several keys, e.g. a new ECDSA key in addition to the known Ed25519 one, SSH Term could report that its host key changed, or ask to trust a certificate from an unknown authority, although the server still had the known key.
 
+### :wrench: Misc
+
+* Update go dependencies:
+  * upgraded github.com/c2FmZQ/websocket v0.1.0 => v0.3.0
+  * upgraded golang.org/x/crypto v0.60.0 => v0.62.0
+  * upgraded golang.org/x/image v0.48.0 => v0.49.0
+  * upgraded golang.org/x/net v0.63.0 => v0.65.0
+  * upgraded golang.org/x/sys v0.50.0 => v0.51.0
+  * upgraded golang.org/x/term v0.48.0 => v0.49.0
+  * upgraded golang.org/x/text v0.44.0 => v0.45.0
+  * upgraded github.com/chromedp/cdproto v0.161.3 => v0.162.7
+  * upgraded github.com/chromedp/chromedp v0.24.6 => v0.25.0
+
 ## v0.15.0
 
 ### :star2: New features
