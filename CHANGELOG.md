@@ -4,6 +4,8 @@
 
 ### :star2: New features
 
+* `ecdsa-sk` keys can use ECDSA P-384 (`sk-ecdsa-sha2-nistp384@openssh.com`) with `keys generate -t ecdsa-sk -b 384`, or `"bits": 384` in the `generateKeys` of `config.json`. The default is still P-256, which more authenticators support. `keys discover` recovers both P-256 and P-384 resident keys.
+* `sshterm-server`: the jump host accepts `sk-ecdsa-sha2-nistp384@openssh.com` keys and certificates, and the browser's WebAuthn signatures of `ecdsa-sk` keys (`webauthn-sk-ecdsa-sha2-nistp256@openssh.com` and `webauthn-sk-ecdsa-sha2-nistp384@openssh.com`).
 * Handle the servers that have several host keys:
   * All the keys of a known host are saved, and shown by `hosts list`, `ep list`, and the command panel. In `config.json`, a host with several keys has several entries in `hosts` with the same name. Only the last one was used.
   * The other keys of a server that is already trusted are learned when it announces them, with OpenSSH's `hostkeys-00@openssh.com` extension, and proves that it owns them. The keys that it doesn't have anymore are forgotten. The hosts of `config.json` don't change.
@@ -15,6 +17,7 @@
 
 ### :wrench: Misc
 
+* Add interoperability tests with OpenSSH 10.7 (`tests/run-openssh-interop-tests.sh`), which also run in the GitHub workflows.
 * Update go dependencies:
   * upgraded github.com/c2FmZQ/websocket v0.1.0 => v0.3.0
   * upgraded golang.org/x/crypto v0.60.0 => v0.62.0

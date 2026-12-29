@@ -2349,6 +2349,7 @@ export class GuiPanel {
     const screen = this.screen;
     const bits = {
       ecdsa: [['256', '256'], ['384', '384'], ['521', '521']],
+      ecdsaSK: [['256', '256'], ['384', '384']],
       rsa: [['2048', '2048'], ['3072', '3072'], ['4096', '4096']],
     };
     const v = await formDialog({
@@ -2367,6 +2368,7 @@ export class GuiPanel {
           ],
         },
         { name: 'ecdsaBits', label: 'Bits', type: 'select', value: '384', options: bits.ecdsa, visible: v => v.type === 'ecdsa' },
+        { name: 'ecdsaSKBits', label: 'Bits', type: 'select', value: '256', options: bits.ecdsaSK, visible: v => v.type === 'ecdsa-sk' },
         { name: 'rsaBits', label: 'Bits', type: 'select', value: '3072', options: bits.rsa, visible: v => v.type === 'rsa' },
         { name: 'resident', label: 'Discoverable (resident) key', type: 'checkbox', visible: v => v.type === 'ecdsa-sk' },
         { name: 'idp', label: 'Identity provider URL (optional)', placeholder: 'https://…', value: this.state?.idp },
@@ -2376,6 +2378,7 @@ export class GuiPanel {
     if (!v) return;
     const argv = ['keys', 'generate', '--type=' + v.type];
     if (v.type === 'ecdsa') argv.push('--bits=' + v.ecdsaBits);
+    if (v.type === 'ecdsa-sk') argv.push('--bits=' + v.ecdsaSKBits);
     if (v.type === 'rsa') argv.push('--bits=' + v.rsaBits);
     if (v.type === 'ecdsa-sk' && v.resident) argv.push('--resident');
     argv.push(...this.idpFlag(v.idp));

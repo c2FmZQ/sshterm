@@ -5,7 +5,7 @@ go 1.27.5
 godebug multipathtcp=0
 
 require (
-	github.com/c2FmZQ/webauthn v0.1.0
+	github.com/c2FmZQ/webauthn v0.2.0
 	github.com/c2FmZQ/websocket v0.3.0
 	github.com/chromedp/cdproto v0.162.7
 	github.com/chromedp/chromedp v0.25.0
@@ -29,3 +29,5 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
+
+replace golang.org/x/crypto => github.com/rthellend/crypto v0.0.0-20261222145543-f2bd88e97ac0

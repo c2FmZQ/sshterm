@@ -237,7 +237,7 @@ Here is an example with explanations of the fields:
 *   `generateKeys`: Can be used to generate new SSH keys on first use. Keys that already exist with the same names are kept.
     *   `name`: The name to give the new key.
     *   `type`: The key type (e.g., `ecdsa`, `ecdsa-sk`, `ed25519`, `mldsa44-ed25519`, `rsa`).
-    *   `bits`: Optional key size in bits.
+    *   `bits`: Optional key size in bits. `ecdsa`: 256, 384 (default), or 521. `ecdsa-sk`: 256 (default) or 384. `rsa`: 2048, 3072 (default), or 4096.
     *   `identityProvider`: If specified, the application will send a request to this URL to get the newly generated public key signed, creating a certificate. If unset, the default identity provider is used, see `identityProvider` above. Use `"none"` for a key without an identity provider.
     *   `addToAgent`: If `true`, the new key will be automatically added to the in-memory agent.
     *   `resident`: If `true`, request a discoverable (resident) credential on the security key. Only valid with type `ecdsa-sk`.
@@ -381,7 +381,7 @@ Here is a list of all available commands. Most commands follow a `command <sub-c
 *   `keys list` - Lists all keys.
 *   `keys generate [options] <name>` - Generates a new key.
     *   `-t, --type <type>`: The type of key to generate (`ecdsa`, `ecdsa-sk`, `ed25519`, `mldsa44-ed25519`, `rsa`).
-    *   `-b, --bits <bits>`: The key size in bits.
+    *   `-b, --bits <bits>`: The key size in bits. `ecdsa`: 256, 384 (default), or 521. `ecdsa-sk`: 256 (default) or 384; not all authenticators support 384. `rsa`: 2048, 3072 (default), or 4096.
     *   `--idp <url>|none`: The URL of the identity provider to use, or `none`. The default is set with `set idp`.
     *   `-r, --resident`: Request a discoverable (resident) key on the security key. Only valid with `--type ecdsa-sk`.
 *   `keys discover [options] [<name>]` - Imports a discoverable (resident) key from a security key. The key is touched twice: once to select the credential, once to recover its public key. If `<name>` is omitted, the name stored on the security key is offered as the default.
@@ -495,7 +495,7 @@ The codebase is organized into the following main directories:
     *   `go/sshterm-server/`: A lightweight standalone HTTP/HTTPS and WebSocket proxy server (with a built-in SSH jump host) with the `docroot/` assets embedded.
 *   `docroot/`: The web root for the application. It contains the main `index.html`, the compiled `ssh.wasm` binary, and the necessary JavaScript and CSS assets. This is the directory you would serve to users.
 *   `xterm/`: Contains the `xterm.js` frontend component and its dependencies, which provides the terminal UI.
-*   `tests/`: Contains scripts and Docker configurations for running the end-to-end browser tests.
+*   `tests/`: Contains scripts and Docker configurations for running the end-to-end browser tests, and the OpenSSH interoperability tests.
 *   `build.sh`: The main build script that compiles the Go client into WASM, places assets into `docroot/`, and builds the `sshterm-server` binary.
 
 2.  **Run the tests:**
@@ -513,6 +513,11 @@ The codebase is organized into the following main directories:
         Then, open `http://<hostname>:8443/tests.html` in your browser.
 
     [Watch the video](https://www.youtube.com/watch?v=wwoTMb_pqw8)
+
+    *   **OpenSSH interoperability tests:** To test with the programs of a real OpenSSH release (`sshd`, `ssh`, `ssh-keygen`, `ssh-add`, and `sftp-server`), use this script. It needs a C compiler, `make`, and the OpenSSL headers. It downloads and builds OpenSSH in `cache/` the first time. Nothing is installed.
+        ```console
+        ./tests/run-openssh-interop-tests.sh
+        ```
 
 3.  **Update the screenshots:**
     The screenshots in this README, in `images/`, are taken in a headless browser with the current code. Docker is required.

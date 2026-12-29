@@ -47,9 +47,33 @@ jobs:
         docker build -t c2fmzq/sshterm-server:test .
         docker run --rm --interactive c2fmzq/sshterm-server:test -v
 
+  openssh-interop:
+    name: OpenSSH interoperability tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout
+      # https://github.com/actions/checkout/tree/v7.0.1
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: Get GO version
+      id: goversion
+      run: echo "goversion=$(<.goversion)" > "${GITHUB_OUTPUT}"
+    - name: Set up Go
+      # https://github.com/actions/setup-go/tree/v7.1.0
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      with:
+        go-version: ${{steps.goversion.outputs.goversion}}
+    - name: Install OpenSSL headers
+      run: sudo apt-get update && sudo apt-get install -y libssl-dev
+    - name: Run OpenSSH interoperability tests
+      run: ./tests/run-openssh-interop-tests.sh
+
   create-release:
     name: Create release
-    needs: build-and-run-tests
+    needs:
+      - build-and-run-tests
+      - openssh-interop
     runs-on: ubuntu-latest
     permissions:
       contents: write
