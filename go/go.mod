@@ -5,7 +5,7 @@ go 1.27.5
 godebug multipathtcp=0
 
 require (
-	github.com/c2FmZQ/webauthn v0.1.1-0.20261210185147-85f861cc1c2b
+	github.com/c2FmZQ/webauthn v0.2.0
 	github.com/c2FmZQ/websocket v0.3.0
 	github.com/chromedp/cdproto v0.162.7
 	github.com/chromedp/chromedp v0.25.0

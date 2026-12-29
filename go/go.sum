@@ -1,5 +1,5 @@
-github.com/c2FmZQ/webauthn v0.1.1-0.20261210185147-85f861cc1c2b h1:yzWelaKpkm1lY9Khh7x7mFQLBn21xBg1/BDtbw0QUVY=
-github.com/c2FmZQ/webauthn v0.1.1-0.20261210185147-85f861cc1c2b/go.mod h1:wVitmVNeHvULhGba0yfU3DJUKh6u6c/6xnNpDfVfaF0=
+github.com/c2FmZQ/webauthn v0.2.0 h1:V6s1hprJTaAck8JB/Pkzjh5znPkUDRa2OX2+z7sHg/g=
+github.com/c2FmZQ/webauthn v0.2.0/go.mod h1:lsIl9sah5efPKQKQsJqgwLYkZ6CNjVtaU7bBMj598ls=
 github.com/c2FmZQ/websocket v0.3.0 h1:myfxdCZ0q9/PNbjmT7HIvLgCvpoi103g7XEsGIgmaoc=
 github.com/c2FmZQ/websocket v0.3.0/go.mod h1:8R2czYIG9aeLjky+soJXrsoWaz2d2u4u0FS6JBd0ucc=
 github.com/chromedp/cdproto v0.162.7 h1:pQoKy/onbhpK13On62R3985i8/75Oktl46rtLAym6Yw=
