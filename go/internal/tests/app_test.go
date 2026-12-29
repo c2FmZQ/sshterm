@@ -260,9 +260,6 @@ func TestKeys(t *testing.T) {
 }
 
 func TestWebAuthnKeys(t *testing.T) {
-	if js.Global().Get("navigator").Get("webdriver").Truthy() {
-		t.Skip("TestWebAuthnKeys skipped with chromedp")
-	}
 	a, err := app.New(appConfig)
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
