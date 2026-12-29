@@ -297,6 +297,71 @@ func TestWebAuthnKeys(t *testing.T) {
 	}
 }
 
+// Authentication with WebAuthn keys, with and without a certificate. The server
+// reports the type of the key, and the format of the signature that it verified.
+func TestWebAuthnAuth(t *testing.T) {
+	for _, bits := range []string{"256", "384"} {
+		t.Run("P-"+bits, func(t *testing.T) {
+			a, err := app.New(appConfig)
+			if err != nil {
+				t.Fatalf("app.New: %v", err)
+			}
+			result := make(chan error)
+			go func() {
+				result <- a.Run()
+			}()
+			t.Cleanup(a.Stop)
+
+			alg := "sk-ecdsa-sha2-nistp" + bits
+
+			script(t, []line{
+				{Expect: prompt},
+				{Type: "db wipe\n", Expect: `Continue\?`},
+				{Type: "Y\n", Expect: prompt},
+
+				// The server knows the public key.
+				{Type: "ep add test-server websocket\n", Expect: prompt},
+				{Type: "keys generate -t ecdsa-sk -b " + bits + " --idp=none plain\n", Expect: "Enter a passphrase"},
+				{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+				{Type: "foobar\n", Expect: prompt},
+				{Type: "keys list\n", Expect: alg + `@openssh\.com .* plain\r\n`, Do: func(m []string) {
+					pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(m[0]))
+					if err != nil {
+						t.Fatalf("ssh.ParseAuthorizedKey: %v", err)
+					}
+					resp, err := http.Post("/addkey", "text/pem", bytes.NewReader(pub.Marshal()))
+					if err != nil {
+						t.Fatalf("http.Post: %v", err)
+					}
+					resp.Body.Close()
+				}},
+				{Expect: prompt},
+				{Type: "ssh -i plain testuser@test-server auth-info\n", Expect: "Enter the passphrase for plain:"},
+				{Type: "foobar\n", Expect: `(?s)Host key for test-server.*Choice>`},
+				{Type: "3\n", Expect: `auth-info: key=` + alg + `@openssh\.com sig=webauthn-` + alg + `@openssh\.com\r\n`},
+				{Wait: time.Second, Type: "\n\n"},
+
+				// The server knows only the authority that signed the certificate.
+				{Type: "ep add foo websocket?cert=true\n", Expect: prompt},
+				{Type: "keys generate -t ecdsa-sk -b " + bits + " --idp=./cert withcert\n", Expect: "Enter a passphrase"},
+				{Type: "foobar\n", Expect: "Re-enter the same passphrase"},
+				{Type: "foobar\n", Expect: prompt},
+				{Type: "ssh -i withcert testuser@foo auth-info\n", Expect: "Enter the passphrase for withcert:"},
+				{Type: "foobar\n", Expect: `(?s)Host certificate for foo is NOT trusted.*3- Continue, and trust this authority.*Choice>`},
+				{Type: "3\n", Expect: `auth-info: key=` + alg + `-cert-v01@openssh\.com sig=webauthn-` + alg + `@openssh\.com\r\n`},
+				{Wait: time.Second, Type: "\n\n"},
+
+				{Expect: prompt},
+				{Type: "exit\n"},
+			})
+
+			if err := <-result; err != nil {
+				t.Fatalf("Run(): %v", err)
+			}
+		})
+	}
+}
+
 // The default identity provider of the new keys.
 func TestDefaultIDP(t *testing.T) {
 	a, err := app.New(appConfig)

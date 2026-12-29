@@ -676,6 +676,14 @@ func newSSHServer(t *testing.T, dir string, hostCert, passwordAuth bool) (*sshSe
 
 	config := &ssh.ServerConfig{
 		PublicKeyCallback: certChecker.Authenticate,
+		// Remember how the user authenticated, for the auth-info command.
+		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey, _ *ssh.Permissions, sigAlgo string) (*ssh.Permissions, error) {
+			return &ssh.Permissions{
+				Extensions: map[string]string{
+					"auth-info": fmt.Sprintf("key=%s sig=%s", key.Type(), sigAlgo),
+				},
+			}, nil
+		},
 	}
 	if passwordAuth {
 		config.PasswordCallback = func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
@@ -824,6 +832,12 @@ func (s *sshServer) handleSession(wg *sync.WaitGroup, sconn *ssh.ServerConn, new
 				req.Reply(true, nil)
 				if len(req.Payload) > 4 && string(req.Payload[4:]) == "agent-test" {
 					s.agentTest(channel, sconn, agentForwarded)
+				} else if len(req.Payload) > 4 && string(req.Payload[4:]) == "auth-info" {
+					info := "no public key"
+					if sconn.Permissions != nil && sconn.Permissions.Extensions["auth-info"] != "" {
+						info = sconn.Permissions.Extensions["auth-info"]
+					}
+					fmt.Fprintf(channel, "auth-info: %s\n", info)
 				} else if len(req.Payload) > 4 {
 					fmt.Fprintf(channel, "exec: %s\n", req.Payload[4:])
 				}
